@@ -1,0 +1,7 @@
+# Dev-only — the dataset pipeline. NOT required by the kubepilot CLI (which is stdlib-only).
+# Install into a venv:  pip install -r dataset/requirements.txt && pip install -e .
+
+anthropic>=0.69          # label.py — Claude labeler (structured outputs)
+requests>=2.31           # tier1_github.py — GitHub Search API
+google-cloud-bigquery>=3.25  # tier1_stackoverflow.py — Stack Overflow public dataset (optional)
+# kubepilot itself is imported by build.py for scrub.prepare_logs — `pip install -e .`

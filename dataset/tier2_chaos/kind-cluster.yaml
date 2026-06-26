@@ -1,0 +1,10 @@
+# A throwaway local cluster for harvesting REAL crash logs.
+#   kind create cluster --name kubepilot-chaos --config kind-cluster.yaml
+# Tear down when done:
+#   kind delete cluster --name kubepilot-chaos
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: kubepilot-chaos
+nodes:
+  - role: control-plane
+  - role: worker

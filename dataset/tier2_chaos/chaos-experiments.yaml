@@ -1,0 +1,43 @@
+# Chaos Mesh experiments — break healthy dependencies to elicit real timeout/latency
+# stack traces (dependency_unavailable, db_pool_exhausted, deadlock_or_livelock).
+# Prereq: install Chaos Mesh in the kind cluster, then deploy a real redis/postgres to
+# target. See README.md.
+#   kubectl apply -f chaos-experiments.yaml
+---
+# Throttle network to a crawl → real client read-timeout traces
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata: { name: throttle-deps, namespace: chaos-lab }
+spec:
+  action: bandwidth
+  mode: all
+  selector:
+    namespaces: [chaos-lab]
+    labelSelectors: { tier: dependency }
+  bandwidth: { rate: "1kbps", limit: 20971520, buffer: 10000 }
+  duration: "120s"
+---
+# Inject 5s latency + packet loss → connection-pool exhaustion under load
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata: { name: latency-deps, namespace: chaos-lab }
+spec:
+  action: delay
+  mode: all
+  selector:
+    namespaces: [chaos-lab]
+    labelSelectors: { tier: dependency }
+  delay: { latency: "5s", correlation: "50", jitter: "1s" }
+  loss: { loss: "25", correlation: "50" }
+  duration: "120s"
+---
+# Memory pressure on a workload → real allocation-failure / GC-thrash logs
+apiVersion: chaos-mesh.org/v1alpha1
+kind: StressChaos
+metadata: { name: mem-pressure, namespace: chaos-lab }
+spec:
+  mode: all
+  selector: { namespaces: [chaos-lab] }
+  stressors:
+    memory: { workers: 1, size: "256MB" }
+  duration: "90s"
