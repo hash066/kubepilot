@@ -8,8 +8,7 @@ decide whether to apply the fix automatically or request human approval.
 
 ## Frontmatter schema
 
-The frontmatter is read by a deliberately simple parser. Every skill MUST declare these 12 keys,
-**in this exact order**:
+The frontmatter is read by a deliberately simple parser. Every skill declares this metadata:
 
 | Key | Form | Meaning |
 | --- | --- | --- |
@@ -21,10 +20,37 @@ The frontmatter is read by a deliberately simple parser. Every skill MUST declar
 | `auto` | scalar | `true` \| `false` — eligible for auto-remediation. |
 | `summary` | quoted scalar | One line describing the fix. |
 | `action` | scalar | Short kebab action id, e.g. `bump-memory-limit`. |
-| `commands` | block list | Templated `kubectl` commands that apply the fix. |
-| `verify` | block list | Commands that confirm the fix worked. |
+| `verify` | block list | Read-only commands that confirm the fix worked. |
 | `rollback` | block list | Commands that undo the fix. |
 | `references` | block list | Official kubernetes.io (or relevant) doc URLs. |
+
+Then **one** remediation surface — prefer the structured form:
+
+### Structured action (preferred — required to be auto-eligible)
+
+| Key | Form | Meaning |
+| --- | --- | --- |
+| `verb` | scalar | One of `set_resources`, `rollout_restart`, `rollout_undo`, `scale`, `patch`. |
+| `target` | scalar | `Deployment` \| `StatefulSet` \| `DaemonSet` \| `HorizontalPodAutoscaler`. |
+| `requests` / `limits` | inline list | For `set_resources`: `[cpu=100m, memory=128Mi]` (templated). |
+| `replicas` | scalar | For `scale`. |
+| `to_revision` | scalar | Optional, for `rollout_undo`. |
+| `patch_json` | quoted scalar | For `patch`: a one-line strategic-merge JSON object. |
+
+KubePilot compiles a structured action to a **fixed kubectl argv** — no shell, no string
+interpolation. The verb and target are closed allowlists; `delete`, `exec`, `drain`, `apply -f`
+and friends are not representable. **Only a structured action is ever eligible for auto-apply.**
+
+### `commands` (legacy / manual — always approval-gated)
+
+| Key | Form | Meaning |
+| --- | --- | --- |
+| `commands` | block list | Templated `kubectl` strings, for inspection-only or human-run runbooks. |
+
+Each `commands` string is vetted at runtime: it must be a plain `kubectl` call with an allowlisted
+sub-verb (`get`/`describe`/`logs`/`top`/`set`/`rollout`/`scale`/`patch`/`annotate`/`label`) and is
+executed as argv (never a shell). A skill that carries only `commands` (no `verb`) **never**
+auto-applies, regardless of its `auto`/`risk` — it always routes to a human.
 
 ### Allowed value forms
 
@@ -65,12 +91,13 @@ at remediation time. Leave them literal in the skill file:
 
 KubePilot runs under an **approve-only + auto-low-risk** policy:
 
-- A skill is auto-applied **only** when `risk: low` **and** `auto: true`. These are reversible,
-  low-blast-radius fixes (rolling restarts, bumping a memory limit, setting default requests,
-  rightsizing down) where the rollback step is cheap and safe.
-- **Everything else requires human approval** before KubePilot acts — any `medium`/`high` risk, or
-  any skill with `auto: false`. These touch security posture, discard in-flight changes, move live
-  workloads, or depend on judgement/environment-specific values that cannot be inferred safely.
+- A skill is auto-applied **only** when it has a structured `verb` **and** `risk: low` **and**
+  `auto: true`. These are reversible, low-blast-radius fixes (rolling restarts, bumping a memory
+  limit, setting default requests, rightsizing down) compiled to a bounded kubectl action.
+- **Everything else requires human approval** before KubePilot acts — any `medium`/`high` risk, any
+  skill with `auto: false`, and **any skill without a structured action** (manual/legacy `commands`).
+  The bounded compiler's output is the *only* thing that auto-applies; a raw command string never
+  does, no matter what `auto`/`risk` it declares.
 
 `severity` describes how urgent the incident is; `risk` describes how dangerous the *fix* is. A
 critical incident can still have a non-auto fix (e.g. CrashLoopBackOff), and a low-severity issue
@@ -78,13 +105,12 @@ can be safely automated (e.g. MissingLimits). The two are independent.
 
 ## Adding your own skill
 
-1. Create `E:\Forge\skills\<name>.md` where `<name>` is kebab-case and matches the `name` key.
-2. Copy the 12-key frontmatter block above, keeping the keys in order and respecting the three
-   allowed value forms.
+1. Create `skills/<name>.md` where `<name>` is kebab-case and matches the `name` key.
+2. Copy the frontmatter from a similar skill (e.g. [`oomkilled.md`](oomkilled.md) for a structured
+   action, [`node-pressure.md`](node-pressure.md) for a manual one), respecting the allowed value forms.
 3. Set `reasons` to the detector reason string(s) your skill handles, pick `severity`/`risk`/`auto`
-   honestly against the autonomy model (default to `auto: false` unless the fix is truly low-risk
-   and reversible), and write templated `commands`/`verify`/`rollback` using only the placeholders
-   above.
+   honestly against the autonomy model (default to `auto: false` unless the fix is truly low-risk and
+   reversible), and prefer a structured `verb`/`target` over raw `commands` wherever possible.
 4. Add the five H2 body sections with accurate, specific Kubernetes guidance.
 5. Add a row to the table below.
 

@@ -61,7 +61,7 @@ def _emit_json(obj: Any) -> None:
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 def _diagnose(ctx: Ctx, inc: Incident) -> Plan:
-    return rca.diagnose(
+    plan = rca.diagnose(
         inc,
         ctx.registry,
         use_llm=ctx.cfg.use_llm,
@@ -69,6 +69,16 @@ def _diagnose(ctx: Ctx, inc: Incident) -> Plan:
         api_key=ctx.cfg.api_key,
         tenant=ctx.cfg.tenant_id,
     )
+    # Tier-two: enrich opaque crashes with scrubbed-log analysis (no-op in --sim or
+    # for structured infra faults). Notes are human status lines — suppress for --json.
+    plan, notes = rca.enrich_with_logs(
+        inc, plan, sim=ctx.sim, context=ctx.context or "",
+        api_url=ctx.cfg.api_url, api_key=ctx.cfg.api_key, tenant=ctx.cfg.tenant_id,
+    )
+    if notes and not ctx.json_out:
+        for note in notes:
+            print(f"      {colors.dim(note)}")
+    return plan
 
 
 def _print_incident_line(inc: Incident, plan: Plan | None = None) -> None:
@@ -88,6 +98,12 @@ def _print_plan(inc: Incident, plan: Plan) -> None:
           f"confidence {plan.confidence * 100:.0f}%   auto-eligible: {plan.auto}")
     print(f"  {colors.dim('summary')}    {plan.summary}")
     print(f"  {colors.dim('root cause')} {plan.root_cause}")
+    if plan.log_diagnosis:
+        ld = plan.log_diagnosis
+        culprit = ld.get("culprit_process", "")
+        confidence = ld.get("confidence", 0)
+        print(f"  {colors.dim('log rca')}    {colors.magenta(str(ld.get('reason', '')))}  "
+              f"{colors.dim(f'culprit {culprit} · {confidence}%')}")
     if plan.commands:
         print(f"  {colors.dim('remediation')}")
         for c in plan.commands:
@@ -304,6 +320,12 @@ def cmd_loop(ctx: Ctx, args: argparse.Namespace) -> int:
             return 0
 
 
+def cmd_run(ctx: Ctx, args: argparse.Namespace) -> int:
+    """The friendly one-shot entrypoint: one autonomous pass, auto-applying low-risk
+    fixes and queueing the rest for approval. ``kubepilot run`` ≡ ``loop --auto --once``."""
+    return cmd_loop(ctx, argparse.Namespace(auto=True, once=True, interval=args.interval))
+
+
 def cmd_watch(ctx: Ctx, args: argparse.Namespace) -> int:
     print(colors.dim(f"Watching every {args.interval}s (Ctrl+C to stop)…"))
     try:
@@ -406,18 +428,22 @@ def cmd_policy(ctx: Ctx, args: argparse.Namespace) -> int:
 def cmd_config(ctx: Ctx, args: argparse.Namespace) -> int:
     from . import config as cfgmod
 
+    from .loganalysis.router import provider_name
     cfg = ctx.cfg
     if ctx.json_out:
         _emit_json({"api_url": cfg.api_url, "tenant_id": cfg.tenant_id, "model": cfg.model,
-                    "use_llm": cfg.use_llm, "skills_dir": str(cfgmod.skills_dir()),
-                    "home": str(cfgmod.home_dir())})
+                    "use_llm": cfg.use_llm, "log_provider": provider_name(cfg.api_url),
+                    "skills_dir": str(cfgmod.skills_dir()), "home": str(cfgmod.home_dir())})
         return 0
     print(colors.bold("KubePilot configuration"))
+    from .loganalysis.router import provider_name
     print(f"  mode        {'LLM (control-plane)' if cfg.use_llm and cfg.api_url else 'offline (skills engine)'}")
     print(f"  api_url     {cfg.api_url or colors.dim('(unset — offline)')}")
     print(f"  tenant_id   {cfg.tenant_id}")
     print(f"  api_key     {cfg.redacted_key()}")
     print(f"  model       {cfg.model or colors.dim('(control-plane default)')}")
+    print(f"  log-rca     {provider_name(cfg.api_url)}  "
+          f"{colors.dim('(tier-two; opaque crashes only)')}")
     print(f"  skills_dir  {cfgmod.skills_dir()}")
     print(f"  home        {cfgmod.home_dir()}")
     return 0
@@ -470,7 +496,9 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
     print(colors.bold(f"\n  Rollback — {plan.skill} on {target}  ({rec.get('id')})"))
     for c in plan.rollback:
         print(f"      {colors.yellow('$ ' + c)}")
-    rb = replace(plan, commands=plan.rollback, verify=[])
+    # Rollback runs the skill's rollback *command strings* (vetted as kubectl-only),
+    # so clear the structured action_spec or apply() would re-run the original fix.
+    rb = replace(plan, commands=plan.rollback, verify=[], action_spec=None, unsafe=False)
 
     if args.dry_run:
         _, log = apply_plan(rb, sim=ctx.sim, dry_run=True, context=ctx.context)
@@ -612,6 +640,9 @@ def build_parser() -> argparse.ArgumentParser:
     lp.add_argument("--once", action="store_true", help="single pass then exit")
     lp.add_argument("--interval", type=int, default=15, help="seconds between passes (default 15)")
 
+    rn = sub.add_parser("run", help="one autonomous pass (auto-apply low-risk) — the quickstart")
+    rn.add_argument("--interval", type=int, default=15, help=argparse.SUPPRESS)
+
     w = sub.add_parser("watch", help="live terminal dashboard")
     w.add_argument("--interval", type=int, default=5, help="refresh seconds (default 5)")
 
@@ -651,9 +682,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 _HANDLERS = {
     "status": cmd_status, "scan": cmd_scan, "diagnose": cmd_diagnose, "plan": cmd_plan,
-    "fix": cmd_fix, "loop": cmd_loop, "watch": cmd_watch, "incidents": cmd_incidents,
-    "audit": cmd_audit, "rollback": cmd_rollback, "init": cmd_init, "check": cmd_check,
-    "skills": cmd_skills, "policy": cmd_policy, "config": cmd_config, "demo": cmd_demo,
+    "fix": cmd_fix, "loop": cmd_loop, "run": cmd_run, "watch": cmd_watch,
+    "incidents": cmd_incidents, "audit": cmd_audit, "rollback": cmd_rollback,
+    "init": cmd_init, "check": cmd_check, "skills": cmd_skills, "policy": cmd_policy,
+    "config": cmd_config, "demo": cmd_demo,
 }
 
 

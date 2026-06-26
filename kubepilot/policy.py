@@ -55,12 +55,21 @@ class RemediationPolicy:
         path.write_text("\n".join(lines), encoding="utf-8")
 
     def decision(self, plan: Plan) -> str:
-        """Return AUTO if the plan may auto-apply, else APPROVE."""
+        """Return AUTO if the plan may auto-apply, else APPROVE.
+
+        The cardinal rule: **only a bounded, validated structured action
+        (``plan.action_spec``) is ever eligible for auto-apply.** Legacy command
+        strings, manual runbooks, and LLM-authored fixes always route to a human,
+        no matter what risk/auto they self-report — so a skill cannot smuggle a
+        dangerous raw command into the auto path by setting ``auto: true``.
+        """
         if self.require_approval_all or not self.auto_remediate:
             return APPROVE
-        if not plan.auto:
+        if getattr(plan, "unsafe", False):
             return APPROVE
-        if not plan.commands:
+        if not plan.action_spec:        # ← only the compiler's output may auto-apply
+            return APPROVE
+        if not plan.auto:
             return APPROVE
         plan_rank = _RISK_RANK.get(plan.risk, 3)
         max_rank = _RISK_RANK.get(self.auto_max_risk, 1)

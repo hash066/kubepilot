@@ -160,14 +160,53 @@ def scan(
     return incidents, snap
 
 
-def run_command(command: str, context: str | None = None, timeout: int = 60) -> tuple[bool, str]:
-    """Execute a single shell remediation command. Returns (ok, output)."""
-    cmd = command
-    if context and command.startswith("kubectl ") and "--context" not in command:
-        cmd = command.replace("kubectl ", f"kubectl --context {context} ", 1)
+def run_kubectl(argv: list[str], context: str | None = None, timeout: int = 60) -> tuple[bool, str]:
+    """Execute a kubectl ``argv`` directly — no shell, ever.
+
+    ``argv`` must start with ``kubectl``; the binary is invoked as a real argument
+    vector (``shell=False``), so metacharacters in any element are inert data, not
+    syntax. ``--context`` is injected as its own argv pair when requested.
+    """
+    if not argv or argv[0] != "kubectl":
+        return False, "refusing to run a non-kubectl command"
+    cmd = list(argv)
+    if context and "--context" not in cmd:
+        cmd = [cmd[0], "--context", context, *cmd[1:]]
     try:
-        out = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run(cmd, shell=False, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return False, "kubectl not found on PATH. Use --sim, or install kubectl."
     except subprocess.TimeoutExpired:
         return False, f"timed out after {timeout}s"
     ok = out.returncode == 0
     return ok, (out.stdout + out.stderr).strip()
+
+
+def get_resource(
+    kind: str, name: str, namespace: str, context: str | None = None
+) -> dict[str, Any] | None:
+    """Fetch one live resource as a typed object (``kubectl get -o json``).
+
+    Returns ``None`` if it cannot be read — the caller treats that as "cannot
+    confirm state" and stays conservative (e.g. the reconcile guard defers).
+    """
+    try:
+        return _kubectl_json(["get", kind, name], namespace, context)
+    except ClusterError:
+        return None
+
+
+def kubectl_logs(
+    namespace: str, pod: str, container: str | None = None, *,
+    tail: int = 200, previous: bool = True, context: str | None = None,
+) -> str:
+    """Return recent container logs (best-effort) for tier-two log analysis."""
+    argv = ["kubectl", "-n", namespace, "logs", pod, f"--tail={int(tail)}"]
+    if container:
+        argv += ["-c", container]
+    if previous:
+        argv.append("--previous")
+    ok, out = run_kubectl(argv, context=context, timeout=30)
+    if not ok and previous:  # no previous instance yet — fall back to current
+        return kubectl_logs(namespace, pod, container, tail=tail, previous=False, context=context)
+    return out if ok else ""

@@ -18,24 +18,27 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Topic :: System :: Systems Administration",
 ]
-# Zero required third-party dependencies — the core runs on the standard library.
+# Zero required third-party dependencies — the deterministic core runs on the
+# standard library alone. The tier-two log-RCA layer (pydantic + providers) is the
+# optional [llm] extra; nothing in the default install reaches the network or a model.
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.5"]
+llm = ["pydantic>=2"]
+dev = ["pytest>=8.0", "ruff>=0.5", "pydantic>=2"]
 
 [project.scripts]
 kubepilot = "kubepilot.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/hash066/Forge"
-Documentation = "https://github.com/hash066/Forge/blob/main/kubepilot/README.md"
+Homepage = "https://github.com/hash066/kubepilot"
+Documentation = "https://github.com/hash066/kubepilot/blob/master/README.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["kubepilot"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"../skills" = "kubepilot/_skills"
+"skills" = "kubepilot/_skills"
 
 [tool.ruff]
 line-length = 100

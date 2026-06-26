@@ -7,8 +7,10 @@ risk: low
 auto: true
 summary: "Rightsize requests and limits downward toward observed P95 usage to reclaim wasted capacity."
 action: rightsize-down
-commands:
-  - kubectl -n {namespace} set resources deployment/{workload} --requests=cpu=100m,memory=128Mi --limits=cpu=250m,memory=256Mi
+verb: set_resources
+target: Deployment
+requests: [cpu=100m, memory=128Mi]
+limits: [cpu=250m, memory=256Mi]
 verify:
   - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
   - kubectl -n {namespace} top pods -l app={workload}

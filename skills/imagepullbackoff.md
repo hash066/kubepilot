@@ -6,10 +6,9 @@ severity: high
 risk: medium
 auto: false
 summary: "Correct the image reference or attach a valid registry pull secret, then roll the workload."
-action: fix-image-ref
-commands:
-  - kubectl -n {namespace} set image deployment/{workload} {container}=<registry>/<image>:<known-good-tag>
-  - kubectl -n {namespace} rollout restart deployment/{workload}
+action: rollback-to-last-pullable
+verb: rollout_undo
+target: Deployment
 verify:
   - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
   - kubectl -n {namespace} get pods -l app={workload}

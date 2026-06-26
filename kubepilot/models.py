@@ -72,6 +72,13 @@ class Plan:
     references: list[str] = field(default_factory=list)
     confidence: float = 0.75
     source: str = "skill"  # skill | llm | fallback
+    # Structured remediation (the safe path): a serialised actions.Action, or None
+    # for manual/legacy plans whose execution falls back to vetted command strings.
+    action_spec: dict[str, Any] | None = None
+    # True when a legacy command string could not be proven safe → policy forces APPROVE.
+    unsafe: bool = False
+    # Optional LLM log-analysis enrichment (reason / confidence / culprit_process).
+    log_diagnosis: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

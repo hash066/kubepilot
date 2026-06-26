@@ -7,8 +7,10 @@ risk: low
 auto: true
 summary: "Apply sane default CPU and memory requests and limits so the scheduler and QoS behave predictably."
 action: set-default-limits
-commands:
-  - kubectl -n {namespace} set resources deployment/{workload} --requests=cpu=100m,memory=128Mi --limits=cpu=500m,memory=512Mi
+verb: set_resources
+target: Deployment
+requests: [cpu=100m, memory=128Mi]
+limits: [cpu=500m, memory=512Mi]
 verify:
   - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
   - kubectl -n {namespace} get pods -l app={workload}

@@ -7,9 +7,8 @@ risk: medium
 auto: false
 summary: "Roll the deployment back to the last healthy revision after ProgressDeadlineExceeded."
 action: rollback-deployment
-commands:
-  - kubectl -n {namespace} rollout history deployment/{workload}
-  - kubectl -n {namespace} rollout undo deployment/{workload}
+verb: rollout_undo
+target: Deployment
 verify:
   - kubectl -n {namespace} rollout status deployment/{workload} --timeout=180s
   - kubectl -n {namespace} get pods -l app={workload}

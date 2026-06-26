@@ -7,15 +7,18 @@ risk: high
 auto: false
 summary: "Relieve node pressure by reclaiming disk/memory, adding capacity, and cordoning/draining the affected node."
 action: relieve-node-pressure
+# KubePilot only *executes* read-only inspection here. The disruptive steps
+# (cordon / drain / uncordon) are deliberately NOT in the executable command list —
+# they move live workloads, so they stay in the Remediation prose for the operator
+# to run by hand after reviewing PodDisruptionBudgets.
 commands:
   - kubectl describe node {workload}
-  - kubectl cordon {workload}
-  - kubectl drain {workload} --ignore-daemonsets --delete-emptydir-data
+  - kubectl top nodes
+  - kubectl get pods -A -o wide --field-selector spec.nodeName={workload}
 verify:
   - kubectl get node {workload}
   - kubectl describe node {workload}
-rollback:
-  - kubectl uncordon {workload}
+rollback: []
 references:
   - https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/
   - https://kubernetes.io/docs/concepts/architecture/nodes/#condition

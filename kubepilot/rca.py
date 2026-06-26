@@ -12,11 +12,19 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import urllib.error
 import urllib.request
+from typing import Any
 
+from . import actions, cluster
 from .models import Incident, Plan
 from .skills import Skill, SkillRegistry
+
+# Reasons the deterministic engine identifies only as a *symptom* — the application
+# root cause lives in the logs. These (and unmatched reasons) are the ONLY incidents
+# ever escalated to the tier-two model; structured infra faults never are.
+_OPAQUE_REASONS = {"CrashLoopBackOff", "HighRestarts"}
 
 _MEM_RE = re.compile(r"(\d+)\s*(Mi|Gi|M|G)?", re.IGNORECASE)
 
@@ -70,8 +78,43 @@ def _fill(template: str, values: dict[str, str]) -> str:
     return re.sub(r"\{([a-z_]+)\}", repl, template)
 
 
+def _fill_params(params: Any, values: dict[str, str]) -> Any:
+    """Recursively fill {placeholders} inside structured action params."""
+    if isinstance(params, str):
+        return _fill(params, values)
+    if isinstance(params, list):
+        return [_fill_params(p, values) for p in params]
+    if isinstance(params, dict):
+        return {k: _fill_params(v, values) for k, v in params.items()}
+    return params
+
+
 def plan_from_skill(inc: Incident, skill: Skill) -> Plan:
     values = _placeholders(inc)
+    commands = [_fill(c, values) for c in skill.commands]
+    action_spec: dict[str, Any] | None = None
+    unsafe = False
+
+    if skill.is_structured:
+        # The safe path: compile a bounded, validated action to kubectl argv.
+        act = actions.Action(
+            verb=skill.verb,
+            target=skill.target,
+            workload=inc.workload,
+            namespace=inc.namespace,
+            params=_fill_params(skill.action_params, values),
+        )
+        try:
+            argvs = act.compile()
+            action_spec = act.to_dict()
+            commands = [shlex.join(a) for a in argvs]  # display mirrors what executes
+        except actions.ActionError:
+            action_spec = None  # malformed skill → fall back to (vetted) command strings
+            unsafe = not actions.commands_safety(commands)[0]
+    else:
+        # Manual/legacy skill: vet its command strings (kubectl-only, no shell).
+        unsafe = not actions.commands_safety(commands)[0]
+
     return Plan(
         skill=skill.name,
         action=skill.action,
@@ -79,12 +122,14 @@ def plan_from_skill(inc: Incident, skill: Skill) -> Plan:
         root_cause=skill.root_cause,
         risk=skill.risk,
         auto=skill.auto,
-        commands=[_fill(c, values) for c in skill.commands],
+        commands=commands,
         verify=[_fill(c, values) for c in skill.verify],
         rollback=[_fill(c, values) for c in skill.rollback],
         references=list(skill.references),
         confidence=0.8,
         source="skill",
+        action_spec=action_spec,
+        unsafe=unsafe,
     )
 
 
@@ -144,19 +189,25 @@ def _llm_plan(inc: Incident, api_url: str, api_key: str, tenant: str) -> Plan | 
         return None
     rem = rca.get("remediation") or {}
     risk = rem.get("risk") if rem.get("risk") in ("low", "medium", "high") else "medium"
+    cmds = [str(c) for c in (rem.get("commands") or [])][:8]
+    # An LLM can hallucinate a destructive flag — vet every command it proposes.
+    # Anything not a plain allowlisted kubectl call flags the plan so policy forces
+    # a human, no matter what risk the model self-reported.
+    unsafe = not actions.commands_safety(cmds)[0]
     return Plan(
         skill="llm",
         action=str(rem.get("action") or "remediate"),
         summary=str(rca.get("summary") or "").strip() or f"{inc.reason} diagnosed",
         root_cause=str(rca.get("root_cause") or "").strip(),
         risk=risk,
-        auto=(risk == "low"),
-        commands=[str(c) for c in (rem.get("commands") or [])][:8],
+        auto=(risk == "low" and not unsafe),
+        commands=cmds,
         verify=[],
         rollback=[],
         references=[],
         confidence=float(rca.get("confidence") or 0.7),
         source="llm",
+        unsafe=unsafe,
     )
 
 
@@ -186,3 +237,54 @@ def diagnose(
     if skill:
         return plan_from_skill(inc, skill)
     return _fallback_plan(inc)
+
+
+def should_analyze_logs(inc: Incident, plan: Plan) -> bool:
+    """True only for opaque application crashes / unmatched reasons — the narrow set
+    where the deterministic engine cannot name the cause and logs are needed."""
+    return inc.reason in _OPAQUE_REASONS or plan.source == "fallback"
+
+
+def enrich_with_logs(
+    inc: Incident,
+    plan: Plan,
+    *,
+    sim: bool,
+    context: str = "",
+    api_url: str = "",
+    api_key: str = "",
+    tenant: str = "default",
+) -> tuple[Plan, list[str]]:
+    """Attach a tier-two ``log_diagnosis`` to *opaque* crashes only.
+
+    Returns ``(plan, notes)``; ``notes`` are human status lines (scrub notice + result)
+    for the CLI to print. No-ops in ``--sim`` (no real logs), for non-opaque incidents,
+    or when the provider is disabled/unavailable — keeping the deterministic path the
+    zero-token default.
+    """
+    notes: list[str] = []
+    if sim or not should_analyze_logs(inc, plan):
+        return plan, notes
+
+    from .loganalysis import scrub  # lazy: scrub is stdlib, router pulls the [llm] extra
+    from .loganalysis.router import LogRCARouter
+
+    router = LogRCARouter(api_url=api_url, api_key=api_key, tenant=tenant)
+    if router.name() == "off":
+        return plan, notes
+
+    raw = cluster.kubectl_logs(inc.namespace, inc.name, _container(inc), context=context or None)
+    lines = scrub.prepare_logs(raw)
+    if not lines:
+        return plan, notes
+
+    notes.append(f"[info] Scrubbing PII from {len(lines)} log line(s) before diagnosis…")
+    diagnosis = router.analyze(lines, {
+        "reason": inc.reason, "namespace": inc.namespace,
+        "workload": inc.workload, "name": inc.name, "container": _container(inc),
+    })
+    if diagnosis is not None:
+        plan.log_diagnosis = diagnosis.to_dict()
+        notes.append(f"[logs] {diagnosis.reason}  ·  culprit {diagnosis.culprit_process}  ·  "
+                     f"confidence {diagnosis.confidence}%  ·  via {router.name()}")
+    return plan, notes

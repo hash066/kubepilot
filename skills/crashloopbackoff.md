@@ -6,11 +6,9 @@ severity: critical
 risk: medium
 auto: false
 summary: "Inspect logs, restart the workload, and roll back to the last known-good image if startup keeps failing."
-action: restart-and-inspect
-commands:
-  - kubectl -n {namespace} logs {pod} --previous --tail=200
-  - kubectl -n {namespace} rollout restart deployment/{workload}
-  - kubectl -n {namespace} rollout undo deployment/{workload}
+action: rollback-to-last-good
+verb: rollout_undo
+target: Deployment
 verify:
   - kubectl -n {namespace} rollout status deployment/{workload} --timeout=180s
   - kubectl -n {namespace} get pods -l app={workload}

@@ -7,8 +7,10 @@ risk: low
 auto: true
 summary: "Raise the container memory limit by 50% (capped) and set a matching request floor."
 action: bump-memory-limit
-commands:
-  - kubectl -n {namespace} set resources deployment/{workload} --limits=memory={new_limit} --requests=memory={new_value}
+verb: set_resources
+target: Deployment
+limits: [memory={new_limit}]
+requests: [memory={new_value}]
 verify:
   - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
   - kubectl -n {namespace} get pods -l app={workload}

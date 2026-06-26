@@ -101,6 +101,10 @@ def _section(body: str, name: str) -> str:
     return ""
 
 
+# Frontmatter keys that feed a structured actions.Action (everything else is meta).
+_ACTION_PARAM_KEYS = ("requests", "limits", "replicas", "to_revision", "patch_json")
+
+
 @dataclass
 class Skill:
     name: str
@@ -117,10 +121,18 @@ class Skill:
     references: list[str] = field(default_factory=list)
     body: str = ""
     path: Path | None = None
+    # Schema v2 — structured, safe remediation. ``verb``/``target`` empty ⇒ manual skill.
+    verb: str = ""
+    target: str = ""
+    action_params: dict[str, Any] = field(default_factory=dict)
 
     @property
     def root_cause(self) -> str:
         return _section(self.body, "Root cause") or self.summary
+
+    @property
+    def is_structured(self) -> bool:
+        return bool(self.verb)
 
     @classmethod
     def from_file(cls, path: Path) -> "Skill | None":
@@ -139,6 +151,7 @@ class Skill:
                 return []
             return [str(v)]
 
+        action_params = {k: fm[k] for k in _ACTION_PARAM_KEYS if k in fm}
         return cls(
             name=str(fm.get("name")),
             title=str(fm.get("title", fm.get("name"))),
@@ -154,6 +167,9 @@ class Skill:
             references=_aslist(fm.get("references")),
             body=body,
             path=path,
+            verb=str(fm.get("verb", "")),
+            target=str(fm.get("target", "")),
+            action_params=action_params,
         )
 
 

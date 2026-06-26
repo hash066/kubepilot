@@ -7,8 +7,8 @@ risk: low
 auto: true
 summary: "Trigger a rolling restart of the workload to clear transient state and reset the restart count."
 action: restart-workload
-commands:
-  - kubectl -n {namespace} rollout restart deployment/{workload}
+verb: rollout_restart
+target: Deployment
 verify:
   - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
   - kubectl -n {namespace} get pods -l app={workload}
