@@ -91,7 +91,7 @@ def main() -> int:
         return 2
     out = RAW / "chaos.jsonl"
     n = write_jsonl(out, dedup([s.to_dict() for s in samples]))
-    print(f"wrote {n} deduped real-crash samples → {out}")
+    print(f"wrote {n} deduped real-crash samples -> {out}")
     return 0
 
 

@@ -113,7 +113,7 @@ def main() -> int:
     samples = dedup([s.to_dict() for s in scrape(args.max_per_repo)])
     out = RAW / "github.jsonl"
     n = write_jsonl(out, samples)
-    print(f"wrote {n} deduped samples → {out}")
+    print(f"wrote {n} deduped samples -> {out}")
     return 0
 
 

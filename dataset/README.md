@@ -93,10 +93,20 @@ reason/framework distributions. Each training row is:
 
 ## Fine-tuning
 
-`train.jsonl` / `eval.jsonl` are plain JSONL ready to reshape for your trainer of choice
-(Unsloth, axolotl, a provider fine-tune API). Convert `input` → a prompt that mirrors the
-provider's runtime prompt, and the three label fields → the target JSON. Keep the eval
-holdout untouched as the release gate.
+[`train_colab.py`](train_colab.py) is a ready-to-paste single Colab cell that fine-tunes
+`unsloth/Qwen2.5-Coder-1.5B-Instruct` (4-bit, LoRA r16) on these files, watches the
+framework-holdout `eval.jsonl` every 10 steps to catch overfitting, and exports a
+`q4_k_m` GGUF for the `OllamaLocalProvider`.
+
+It converts each row into a chat example whose user turn **mirrors exactly** what
+`RemoteSLMProvider`/`OllamaLocalProvider` send at inference (system + scrubbed log lines)
+and whose assistant turn is the strict `{reason, confidence, culprit_process}` JSON — so
+the training distribution matches production. Keep the eval holdout untouched as the
+release gate; if eval loss rises while train loss falls, the holdout frameworks aren't
+generalizing yet.
+
+For other trainers (axolotl, a provider fine-tune API), reuse the same conversion: `input`
+→ the runtime prompt, the three label fields → the target JSON.
 
 > **Scope:** this is dev tooling for the hosted backend. It is **not** part of the
 > stdlib-only `kubepilot` CLI package and is excluded from the published wheel.

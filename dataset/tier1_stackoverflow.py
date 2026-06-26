@@ -81,7 +81,7 @@ def main() -> int:
         return 0
     out = RAW / "stackoverflow.jsonl"
     n = write_jsonl(out, dedup([s.to_dict() for s in samples]))
-    print(f"wrote {n} deduped samples → {out}")
+    print(f"wrote {n} deduped samples -> {out}")
     return 0
 
 

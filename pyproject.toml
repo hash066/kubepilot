@@ -43,6 +43,8 @@ packages = ["kubepilot"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# Colab single-cell script — contains IPython magics (%%capture, !pip), not importable Python.
+extend-exclude = ["dataset/train_colab.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

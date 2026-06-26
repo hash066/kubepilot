@@ -133,7 +133,7 @@ def main() -> int:
             skipped += 1
         if i % 25 == 0:
             print(f"  {i}/{len(raw)} — {ok} labeled, {skipped} skipped")
-    print(f"done: {ok} labeled, {skipped} skipped → {out_path}")
+    print(f"done: {ok} labeled, {skipped} skipped -> {out_path}")
     return 0
 
 
