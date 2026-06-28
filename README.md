@@ -142,7 +142,7 @@ detect → diagnose ─────┤                                          
    │   (deterministic  │  yes → compile bounded action               │  no → manual /
    │    skills first)  │        ↓                                    │       legacy / LLM
    │                   │  policy gate: risk≤low & auto → AUTO-APPLY   │       → ALWAYS approve
-   │                   │              else            → AWAIT APPROVAL│
+   │                   │     else → PR (GitOps) ─or─ AWAIT APPROVAL   │
    └─ opaque crash? ───┘                ↓                            ↓
       (CrashLoop/…)            reconcile guard → apply → verify → audit
          ↓                     (skip if mid-rollout / already satisfied)
@@ -157,7 +157,38 @@ kubepilot policy set auto_max_risk=medium   # auto-apply medium-risk too
 kubepilot policy set auto_remediate=false   # full approval mode
 ```
 
-Everything is recorded in `~/.kubepilot/audit.jsonl` — approved by `policy:auto` or `human`.
+Everything is recorded in `~/.kubepilot/audit.jsonl` — approved by `policy:auto`, `human`, or surfaced as a `pull_request`.
+
+### Hybrid write model — apply low, PR high
+
+When a fix needs approval, KubePilot can open a **pull request** carrying the declarative patch instead of just queueing it. Low-risk structured fixes still apply directly; medium/high-risk declarative fixes (e.g. `drop-privileges`, `fix-hpa`) become a strategic-merge patch on a branch, for a human to merge and Argo/Flux to reconcile. Imperative fixes (`rollout_undo`) and unstructured ones stay in the terminal queue.
+
+```bash
+kubepilot run --sim --pr            # see it: low-risk heals, high-risk "opens a PR"
+```
+
+The PR path is live only when a repo **and** a `GITHUB_TOKEN` are configured (`git_repo` + the token from the environment / a mounted Secret). The token's only power is opening PRs — it never touches the cluster. It's all stdlib (`urllib`), so the zero-dependency core is unchanged.
+
+---
+
+## Run it in your cluster
+
+The same loop runs unattended as a Deployment: the **RemediationPolicy** (not a human at a terminal) becomes the gate, and the pod heals continuously.
+
+```bash
+# 1. (optional) enable the PR path for medium/high-risk fixes
+kubectl create namespace kubepilot-system
+kubectl -n kubepilot-system create secret generic kubepilot-secrets \
+  --from-literal=GITHUB_TOKEN=ghp_your_fine_grained_pat
+
+# 2. deploy
+kubectl apply -k deploy/
+
+# 3. watch it work — the audit trail is the pod's structured stdout
+kubectl -n kubepilot-system logs -f deploy/kubepilot
+```
+
+The bundled **ClusterRole is the action allowlist in RBAC form** — reads for detection plus only the `patch`/`update` verbs the compiler emits; no `create`/`delete`/`exec`, no `secrets`, no wildcards. The pod runs non-root, read-only-rootfs, all caps dropped. Full guide: **[deploy/README.md](deploy/README.md)**.
 
 ---
 
@@ -182,6 +213,8 @@ Everything is recorded in `~/.kubepilot/audit.jsonl` — approved by `policy:aut
 | `KUBEPILOT_NAMESPACE` | (all) | Default namespace |
 | `KUBEPILOT_LOG_PROVIDER` | `remote` | Tier-two log RCA: `remote` · `ollama` · `off` |
 | `KUBEPILOT_OLLAMA_HOST` | `http://localhost:11434` | Air-gapped local model endpoint |
+| `KUBEPILOT_GIT_REPO` | (unset) | GitOps PR target `owner/repo` for the hybrid write model |
+| `GITHUB_TOKEN` | (unset) | PR token (env / mounted Secret only) — enables the PR path |
 
 **The deterministic engine is fully offline and needs nothing.** It alone resolves the structured ~90% (OOMKilled, ImagePull, ConfigError, …) at zero token cost — the `demo` and `--sim` runs use only this. The tier-two model is consulted *only* for opaque application crashes (`CrashLoopBackOff`, `HighRestarts`):
 
@@ -218,7 +251,7 @@ Logs are capped and stripped of JWTs, passwords, tokens, and IPs **before** anyt
 
 Drop a `.md` file in `skills/` — that's it. See [`skills/README.md`](skills/README.md) for the schema.
 
-For code contributions: `python -m pytest` (73 tests) and `ruff check kubepilot`. The core stays standard-library-only; anything that needs pydantic belongs under the `[llm]` extra.
+For code contributions: `python -m pytest` (95 tests) and `ruff check kubepilot`. The core stays standard-library-only; anything that needs pydantic belongs under the `[llm]` extra.
 
 ---
 

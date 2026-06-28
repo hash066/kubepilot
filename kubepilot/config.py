@@ -51,6 +51,12 @@ class Config:
     tenant_id: str = "default"
     model: str = ""
     use_llm: bool = False
+    # GitOps (hybrid write model): medium/high-risk fixes become a PR against this repo
+    # instead of a direct cluster mutation. Empty repo or absent token → feature off.
+    git_repo: str = ""            # "owner/name"
+    git_base_branch: str = "main"
+    git_manifest_path: str = "clusters/{namespace}/{workload}.patch.json"
+    github_token: str = ""        # never persisted to config.toml — env only
 
     @classmethod
     def load(cls) -> "Config":
@@ -64,12 +70,21 @@ class Config:
                 cfg.tenant_id = str(data.get("tenant_id", cfg.tenant_id))
                 cfg.model = str(data.get("model", cfg.model))
                 cfg.use_llm = bool(data.get("use_llm", cfg.use_llm))
+                cfg.git_repo = str(data.get("git_repo", cfg.git_repo))
+                cfg.git_base_branch = str(data.get("git_base_branch", cfg.git_base_branch))
+                cfg.git_manifest_path = str(data.get("git_manifest_path", cfg.git_manifest_path))
             except Exception:
                 pass
         cfg.api_url = os.environ.get("KUBEPILOT_API_URL", cfg.api_url)
         cfg.api_key = os.environ.get("KUBEPILOT_API_KEY", cfg.api_key)
         cfg.tenant_id = os.environ.get("KUBEPILOT_TENANT", cfg.tenant_id)
         cfg.model = os.environ.get("KUBEPILOT_MODEL", cfg.model)
+        cfg.git_repo = os.environ.get("KUBEPILOT_GIT_REPO", cfg.git_repo)
+        cfg.git_base_branch = os.environ.get("KUBEPILOT_GIT_BASE", cfg.git_base_branch)
+        cfg.git_manifest_path = os.environ.get("KUBEPILOT_GIT_PATH", cfg.git_manifest_path)
+        # The PR token is a secret: read it only from the environment (a mounted Secret
+        # in-cluster), never from config.toml on disk.
+        cfg.github_token = os.environ.get("GITHUB_TOKEN", cfg.github_token)
         if os.environ.get("KUBEPILOT_USE_LLM"):
             cfg.use_llm = os.environ["KUBEPILOT_USE_LLM"].lower() in ("1", "true", "yes")
         # Having an API URL configured implies the LLM path is desired.
@@ -78,6 +93,17 @@ class Config:
         return cfg
 
     def redacted_key(self) -> str:
-        if len(self.api_key) > 8:
-            return f"{self.api_key[:4]}...{self.api_key[-4:]}"
-        return "****" if self.api_key else "(unset)"
+        return _redact(self.api_key)
+
+    def redacted_token(self) -> str:
+        return _redact(self.github_token)
+
+    def gitops_enabled(self) -> bool:
+        """PR-high path is live only when a repo *and* a token are both present."""
+        return bool(self.git_repo and self.github_token)
+
+
+def _redact(secret: str) -> str:
+    if len(secret) > 8:
+        return f"{secret[:4]}...{secret[-4:]}"
+    return "****" if secret else "(unset)"

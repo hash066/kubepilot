@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubepilot-config
+  namespace: kubepilot-system
+data:
+  policy.toml: |
+    # Auto-apply only low-risk structured actions; medium/high open a PR or queue.
+    auto_remediate = true
+    auto_max_risk = "low"
+    require_approval_all = false
+  config.toml: |
+    tenant_id = "in-cluster"
+    # Optional: point at a control plane for GPT-powered RCA (offline by default).
+    # api_url = "https://control-plane.internal"
+    #
+    # Hybrid write model — medium/high-risk fixes become a PR against this repo. The
+    # token is supplied separately via the kubepilot-secrets Secret (GITHUB_TOKEN),
+    # never stored here. Leave git_repo unset to keep those fixes in the approval queue.
+    # git_repo = "your-org/cluster-config"
+    # git_base_branch = "main"
+    # git_manifest_path = "clusters/{namespace}/{workload}.patch.json"

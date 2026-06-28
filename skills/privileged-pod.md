@@ -7,9 +7,9 @@ risk: high
 auto: false
 summary: "Drop privileged mode, run as non-root, and remove hostPath/host-namespace access via the security context."
 action: drop-privileges
-commands:
-  - kubectl -n {namespace} patch deployment/{workload} --type=json -p='[{"op":"replace","path":"/spec/template/spec/containers/0/securityContext","value":{"privileged":false,"allowPrivilegeEscalation":false,"runAsNonRoot":true,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}}]'
-  - kubectl -n {namespace} rollout restart deployment/{workload}
+verb: patch
+target: Deployment
+patch_json: '{"spec":{"template":{"spec":{"containers":[{"name":"{container}","securityContext":{"privileged":false,"allowPrivilegeEscalation":false,"runAsNonRoot":true,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}}]}}}}'
 verify:
   - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
   - kubectl -n {namespace} get deployment/{workload} -o jsonpath='{.spec.template.spec.containers[0].securityContext}'

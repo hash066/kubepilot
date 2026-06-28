@@ -133,8 +133,11 @@ class Action:
                 raise ActionError(f"patch_json is not valid JSON: {exc}") from exc
         if not isinstance(patch, dict) or not patch:
             raise ActionError("patch must be a non-empty JSON object")
-        if _depth(patch) > 8:
-            raise ActionError("patch is nested too deeply (max 8)")
+        # Complexity guard, not a security boundary (a strategic merge is additive at any
+        # depth). 12 accommodates real-world shapes like
+        # spec→template→spec→containers[]→securityContext→capabilities→drop[].
+        if _depth(patch) > 12:
+            raise ActionError("patch is nested too deeply (max 12)")
         self.params["_patch"] = patch  # strategic merge: additive/merge, never deletes
 
     # -- compilation ----------------------------------------------------------

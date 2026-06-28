@@ -1,0 +1,13 @@
+# Durable home for state.json, audit.jsonl and the generated kubeconfig. Small; a
+# single ReadWriteOnce volume is enough (the Deployment is one replica, Recreate).
+# Air-gapped/ephemeral clusters can swap this for an emptyDir in deployment.yaml.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kubepilot-state
+  namespace: kubepilot-system
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 256Mi

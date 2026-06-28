@@ -7,10 +7,9 @@ risk: medium
 auto: false
 summary: "Fix the HPA so it can read metrics and scale: ensure resource requests, valid min/max, and a sane target."
 action: fix-hpa
-commands:
-  - kubectl -n {namespace} describe hpa {workload}
-  - kubectl -n {namespace} set resources deployment/{workload} --requests=cpu=100m,memory=128Mi
-  - kubectl -n {namespace} patch hpa {workload} --type=merge -p='{"spec":{"minReplicas":1,"maxReplicas":10}}'
+verb: patch
+target: HorizontalPodAutoscaler
+patch_json: '{"spec":{"minReplicas":1,"maxReplicas":10}}'
 verify:
   - kubectl -n {namespace} get hpa {workload}
   - kubectl -n {namespace} describe hpa {workload}

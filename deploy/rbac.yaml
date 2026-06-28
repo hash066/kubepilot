@@ -1,0 +1,45 @@
+# Least-privilege ClusterRole — this IS the action allowlist expressed in RBAC.
+# It grants reads for detection plus exactly the mutating verbs the bounded action
+# compiler can emit (patch / update, and update on the scale subresource). It grants
+# no resource-level wildcard, no secret access, and none of the dangerous verbs
+# (create / delete / deletecollection / exec) the compiler refuses to represent.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubepilot
+rules:
+  # Detection: read pods, their previous-container logs, and events cluster-wide.
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+  # Remediation targets — read + the mutating verbs for set_resources / patch /
+  # rollout restart / rollout undo. The strategic-merge patch and rollout edits all
+  # go through "patch"/"update"; nothing here creates or removes objects.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  # The `scale` verb writes the scale subresource only.
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale", "statefulsets/scale"]
+    verbs: ["get", "update", "patch"]
+  # ReplicaSet history is read to support `rollout undo`.
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+  # HPA detection + the `patch` verb on autoscalers.
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kubepilot
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubepilot
+subjects:
+  - kind: ServiceAccount
+    name: kubepilot
+    namespace: kubepilot-system

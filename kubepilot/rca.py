@@ -97,12 +97,18 @@ def plan_from_skill(inc: Incident, skill: Skill) -> Plan:
 
     if skill.is_structured:
         # The safe path: compile a bounded, validated action to kubectl argv.
+        params = _fill_params(skill.action_params, values)
+        # Skills author a patch under the friendly `patch_json` key; the Action (and the
+        # GitOps renderer) speak the canonical `patch`. Normalise at this boundary so the
+        # stored action_spec is consistent everywhere downstream.
+        if "patch_json" in params:
+            params["patch"] = params.pop("patch_json")
         act = actions.Action(
             verb=skill.verb,
             target=skill.target,
             workload=inc.workload,
             namespace=inc.namespace,
-            params=_fill_params(skill.action_params, values),
+            params=params,
         )
         try:
             argvs = act.compile()

@@ -89,6 +89,38 @@ KubePilot acts through your existing kubectl context; grant it only the RBAC ver
 you enable actually need — never cluster-admin. Every detection, diagnosis, applied command,
 and approval (`policy:auto` vs `human`) is appended to `~/.kubepilot/audit.jsonl`.
 
+## 8. In-cluster deployment
+
+Run unattended, KubePilot is a single-replica Deployment ([`deploy/`](deploy/)) with a
+deliberately small attack surface:
+
+- **The ClusterRole is the action allowlist in RBAC form**
+  ([`deploy/rbac.yaml`](deploy/rbac.yaml)) — reads for detection plus exactly the `patch` /
+  `update` verbs the compiler emits (and `update` on the `scale` subresource). It grants no
+  `create` / `delete` / `deletecollection` / `exec`, no `secrets`, and no resource wildcard.
+  This is enforced by a test ([`tests/test_deploy_rbac.py`](tests/test_deploy_rbac.py)) so the
+  manifest cannot silently drift to over-grant.
+- **Hardened pod**: `runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation:
+  false`, all Linux capabilities dropped, `RuntimeDefault` seccomp.
+- **kubeconfig** is synthesised at boot from the mounted ServiceAccount token; the pod has
+  exactly the SA's RBAC and nothing more.
+- **Audit to stdout**: with `KUBEPILOT_LOG_JSON=1`, every audit record is also emitted as a
+  JSON line to the pod log, so `kubectl logs` / your log pipeline is a tamper-evident trail.
+
+## 9. The GitOps PR token
+
+The hybrid write model ([`gitops.py`](kubepilot/gitops.py)) opens a pull request for
+medium/high-risk fixes instead of mutating the cluster. Its trust boundary:
+
+- the `GITHUB_TOKEN` comes only from the environment / a mounted Secret — **never** from
+  `config.toml` on disk;
+- it should be a **fine-grained PAT scoped to one repo** (Contents + Pull requests: write).
+  Its only capability is opening a PR — it has no path to the cluster API;
+- the PR carries a **declarative strategic-merge patch** a human reviews and merges; KubePilot
+  does not (and via RBAC cannot) self-merge;
+- all GitHub calls are stdlib `urllib` over HTTPS, and any failure degrades to the terminal
+  approval queue — the PR path can never block or crash the remediation loop.
+
 ## Reporting
 
 Found a way to make KubePilot run something it shouldn't? Please open a private security

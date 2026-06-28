@@ -43,7 +43,12 @@ def upsert(incident: Incident, plan: dict[str, Any] | None = None) -> None:
         record["plan"] = plan
     elif "plan" in existing:
         record["plan"] = existing["plan"]
-    if existing.get("status") in ("resolved", "remediating") and incident.status == "open":
+    # Preserve terminal/in-flight states across re-scans: a fresh scan always reports a
+    # still-broken workload as "open", but if we already resolved it, are mid-remediation,
+    # or have a PR in flight, keep that — otherwise the loop would re-act (e.g. open a
+    # duplicate PR) every pass.
+    if existing.get("status") in ("resolved", "remediating", "pr_opened") \
+            and incident.status == "open":
         record["status"] = existing["status"]
     data[incident.id] = record
     _save_raw(data)

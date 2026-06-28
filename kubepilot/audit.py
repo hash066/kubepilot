@@ -8,6 +8,8 @@ KubePilot did, why, and whether a human approved it.
 from __future__ import annotations
 
 import json
+import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,8 +23,13 @@ def _path() -> Path:
 
 def record(event: str, **fields: Any) -> dict[str, Any]:
     entry = {"ts": datetime.now(timezone.utc).isoformat(), "event": event, **fields}
+    line = json.dumps(entry)
     with _path().open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry) + "\n")
+        fh.write(line + "\n")
+    # In-cluster, the pod's stdout is the audit view (`kubectl logs` / a log pipeline),
+    # so the file on the volume is mirrored as structured JSON when asked.
+    if os.environ.get("KUBEPILOT_LOG_JSON", "").lower() in ("1", "true", "yes"):
+        print(f'{{"kubepilot_audit": {line}}}', file=sys.stdout, flush=True)
     return entry
 
 

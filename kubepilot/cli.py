@@ -9,17 +9,30 @@ Global flags (accepted in any position): --sim, -n/--namespace, --context, --jso
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 import time
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import __version__, audit, cluster, colors, config as cfgmod, rca, state
+from . import __version__, audit, cluster, colors, config as cfgmod, gitops, rca, state
 from .config import Config
-from .models import Incident, Plan
+from .models import PR_OPENED, Incident, Plan
 from .policy import APPROVE, AUTO, RemediationPolicy
 from .remediator import apply as apply_plan
 from .skills import SkillRegistry
+
+# Set by SIGTERM so the in-cluster loop exits cleanly on a Deployment rollout.
+_STOP = False
+
+
+def _on_sigterm(_signum: int, _frame: Any) -> None:
+    global _STOP
+    _STOP = True
+
+
+# Loop statuses we treat as "already handled" — don't re-diagnose or re-act on them.
+_HANDLED = {"resolved", PR_OPENED}
 
 GLOBAL_FLAGS = {"--sim", "--json"}
 GLOBAL_VALUE_FLAGS = {"-n", "--namespace", "--context"}
@@ -38,6 +51,13 @@ tenant_id = "default"
 
 # Force the LLM path on/off (defaults on when api_url is set).
 # use_llm = false
+
+# Hybrid write model — open a PR for medium/high-risk fixes instead of mutating the
+# cluster directly. The PR path is live only when git_repo is set AND a GITHUB_TOKEN is
+# in the environment (a mounted Secret in-cluster); the token is never read from here.
+# git_repo = "owner/cluster-config"
+# git_base_branch = "main"
+# git_manifest_path = "clusters/{namespace}/{workload}.patch.json"
 """
 
 
@@ -252,6 +272,17 @@ def cmd_fix(ctx: Ctx, args: argparse.Namespace) -> int:
             _remediate(ctx, inc, plan, approved_by="dry-run", dry_run=True)
             continue
 
+        # Hybrid write model: a fix that needs approval can become a PR instead of a
+        # terminal prompt. --yes means "apply now", so it skips the PR path.
+        if decision == APPROVE and not args.yes and _use_pr(ctx, getattr(args, "pr", None)):
+            outcome, detail = _open_pr_for(ctx, inc, plan)
+            if outcome in (gitops.OPENED, gitops.SIM):
+                label = "PR (sim)" if outcome == gitops.SIM else "opened PR"
+                print(colors.green(f"\n  ↳ {label}: {detail}"))
+                continue
+            print(colors.yellow(f"\n  PR path unavailable — {detail}"))
+            # fall through to interactive / queued approval
+
         approved_by = "human"
         if decision == AUTO and args.auto:
             print(colors.green("\n  ✓ low-risk — auto-applying under policy"))
@@ -275,46 +306,104 @@ def cmd_fix(ctx: Ctx, args: argparse.Namespace) -> int:
     return 0
 
 
-def _loop_pass(ctx: Ctx, auto: bool) -> dict[str, int]:
+def _use_pr(ctx: Ctx, pr_flag: bool | None) -> bool:
+    """Resolve whether the GitOps PR path is active this run.
+
+    ``--no-pr`` disables it; ``--pr`` forces it (narrated in ``--sim``, attempted live);
+    default follows config (a repo *and* a token are configured)."""
+    if pr_flag is False:
+        return False
+    if pr_flag is True:
+        return True
+    return ctx.cfg.gitops_enabled()
+
+
+def _install_sigterm() -> None:
+    try:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    except (ValueError, OSError, AttributeError):
+        pass  # not the main thread / unsupported platform — KeyboardInterrupt still works
+
+
+def _open_pr_for(ctx: Ctx, inc: Incident, plan: Plan) -> tuple[str, str]:
+    """Attempt the GitOps PR path; on success set status + audit. Returns (outcome, detail)."""
+    outcome, detail = gitops.propose_fix(ctx.cfg, inc.to_dict(), plan.to_dict(), sim=ctx.sim)
+    if outcome in (gitops.OPENED, gitops.SIM):
+        state.set_status(inc.id, PR_OPENED)
+        audit.record("pull_request", incident=inc.id, reason=inc.reason, skill=plan.skill,
+                     action=plan.action, risk=plan.risk,
+                     url=detail if outcome == gitops.OPENED else "", mode=outcome)
+    return outcome, detail
+
+
+def _route_to_approval(ctx: Ctx, inc: Incident, plan: Plan, use_pr: bool) -> str:
+    """Handle an approval-class plan: open a PR if enabled, else queue. Returns a count key."""
+    if use_pr:
+        outcome, detail = _open_pr_for(ctx, inc, plan)
+        if outcome in (gitops.OPENED, gitops.SIM):
+            label = "PR (sim)" if outcome == gitops.SIM else "opened PR"
+            print(colors.green(f"      ↳ {label}: {detail}"))
+            return "pr"
+        print(colors.yellow(f"      ⏸ awaiting approval — {detail}"))
+    else:
+        print(colors.yellow("      ⏸ awaiting human approval — needs approval"))
+    state.set_status(inc.id, "awaiting_approval")
+    return "awaiting"
+
+
+def _loop_pass(ctx: Ctx, auto: bool, use_pr: bool) -> dict[str, int]:
     incidents = _open_incidents(ctx)
-    counts = {"auto": 0, "awaiting": 0, "resolved_already": 0}
+    counts = {"auto": 0, "pr": 0, "awaiting": 0, "handled": 0}
     for inc in incidents:
-        rec = state.get(inc.id)
-        if rec and rec.get("status") == "resolved":
-            counts["resolved_already"] += 1
-            continue
-        plan = _diagnose(ctx, inc)
-        state.upsert(inc, plan.to_dict())
-        decision = ctx.policy.decision(plan)
-        _print_incident_line(inc, plan)
-        if decision == AUTO and auto:
-            print(colors.green("      ↳ auto-remediating (low risk, policy-approved)…"))
-            ok = _remediate(ctx, inc, plan, approved_by="policy:auto", dry_run=False)
-            print(colors.green("      ✓ healed") if ok else colors.red("      ✗ failed"))
-            counts["auto"] += 1
-        else:
-            reason = "needs approval" if decision == APPROVE else "preview only (no --auto)"
-            print(colors.yellow(f"      ⏸ awaiting human approval — {reason}"))
-            state.set_status(inc.id, "awaiting_approval")
-            counts["awaiting"] += 1
+        try:
+            rec = state.get(inc.id)
+            if rec and rec.get("status") in _HANDLED:
+                counts["handled"] += 1
+                continue
+            plan = _diagnose(ctx, inc)
+            state.upsert(inc, plan.to_dict())
+            decision = ctx.policy.decision(plan)
+            _print_incident_line(inc, plan)
+            if decision == AUTO and auto:
+                print(colors.green("      ↳ auto-remediating (low risk, policy-approved)…"))
+                ok = _remediate(ctx, inc, plan, approved_by="policy:auto", dry_run=False)
+                print(colors.green("      ✓ healed") if ok else colors.red("      ✗ failed"))
+                counts["auto"] += 1
+            elif decision == APPROVE:
+                counts[_route_to_approval(ctx, inc, plan, use_pr)] += 1
+            else:  # AUTO-eligible but running in preview mode (no --auto)
+                print(colors.yellow("      ⏸ preview only (no --auto)"))
+                state.set_status(inc.id, "awaiting_approval")
+                counts["awaiting"] += 1
+        except Exception as exc:  # a single bad incident must not kill the daemon
+            print(colors.red(f"      ✗ error handling {inc.id}: {exc}"))
     return counts
 
 
 def cmd_loop(ctx: Ctx, args: argparse.Namespace) -> int:
+    use_pr = _use_pr(ctx, getattr(args, "pr", None))
+    _install_sigterm()
     header = colors.bold("🛰  KubePilot autonomous loop")
     mode = "auto-remediate low-risk" if args.auto else "preview (read-only)"
+    if use_pr:
+        mode += " · PR medium/high"
     while True:
         print(f"\n{header}  ·  {colors.dim(mode)}")
-        counts = _loop_pass(ctx, args.auto)
+        counts = _loop_pass(ctx, args.auto, use_pr)
         print(colors.dim(f"\n  pass complete — {counts['auto']} auto-healed, "
-                         f"{counts['awaiting']} awaiting approval, "
-                         f"{counts['resolved_already']} already resolved"))
+                         f"{counts['pr']} PR'd, {counts['awaiting']} awaiting approval, "
+                         f"{counts['handled']} already handled"))
         if counts["awaiting"]:
             print(colors.dim("  approve with:  kubepilot fix <id> --yes"))
-        if args.once:
+        if args.once or _STOP:
+            if _STOP:
+                print(colors.dim("\nreceived SIGTERM — stopping."))
             return 0
         try:
-            time.sleep(args.interval)
+            for _ in range(max(1, args.interval)):
+                if _STOP:
+                    break
+                time.sleep(1)
         except KeyboardInterrupt:
             print(colors.dim("\nstopped."))
             return 0
@@ -322,8 +411,9 @@ def cmd_loop(ctx: Ctx, args: argparse.Namespace) -> int:
 
 def cmd_run(ctx: Ctx, args: argparse.Namespace) -> int:
     """The friendly one-shot entrypoint: one autonomous pass, auto-applying low-risk
-    fixes and queueing the rest for approval. ``kubepilot run`` ≡ ``loop --auto --once``."""
-    return cmd_loop(ctx, argparse.Namespace(auto=True, once=True, interval=args.interval))
+    fixes and opening PRs / queueing the rest. ``kubepilot run`` ≡ ``loop --auto --once``."""
+    return cmd_loop(ctx, argparse.Namespace(auto=True, once=True, interval=args.interval,
+                                            pr=getattr(args, "pr", None)))
 
 
 def cmd_watch(ctx: Ctx, args: argparse.Namespace) -> int:
@@ -349,6 +439,7 @@ def cmd_incidents(ctx: Ctx, args: argparse.Namespace) -> int:
     for rec in records:
         status = rec.get("status", "open")
         scolor = (colors.green if status == "resolved"
+                  else colors.cyan if status == PR_OPENED
                   else colors.yellow if status == "awaiting_approval"
                   else colors.red)
         print(f"\n{colors.bold(rec.get('reason', '?'))} "
@@ -433,6 +524,7 @@ def cmd_config(ctx: Ctx, args: argparse.Namespace) -> int:
     if ctx.json_out:
         _emit_json({"api_url": cfg.api_url, "tenant_id": cfg.tenant_id, "model": cfg.model,
                     "use_llm": cfg.use_llm, "log_provider": provider_name(cfg.api_url),
+                    "git_repo": cfg.git_repo, "pr_path": cfg.gitops_enabled(),
                     "skills_dir": str(cfgmod.skills_dir()), "home": str(cfgmod.home_dir())})
         return 0
     print(colors.bold("KubePilot configuration"))
@@ -444,6 +536,10 @@ def cmd_config(ctx: Ctx, args: argparse.Namespace) -> int:
     print(f"  model       {cfg.model or colors.dim('(control-plane default)')}")
     print(f"  log-rca     {provider_name(cfg.api_url)}  "
           f"{colors.dim('(tier-two; opaque crashes only)')}")
+    print(f"  git-repo    {cfg.git_repo or colors.dim('(unset — PR path off)')}")
+    print(f"  git-token   {cfg.redacted_token()}")
+    print(f"  pr-path     {colors.green('on') if cfg.gitops_enabled() else colors.dim('off')}  "
+          f"{colors.dim('(medium/high-risk fixes open a PR)')}")
     print(f"  skills_dir  {cfgmod.skills_dir()}")
     print(f"  home        {cfgmod.home_dir()}")
     return 0
@@ -634,14 +730,20 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--auto", action="store_true", help="auto-apply if policy allows (low risk)")
     f.add_argument("--yes", action="store_true", help="skip the approval prompt")
     f.add_argument("--dry-run", action="store_true", help="show commands; change nothing")
+    f.add_argument("--pr", action=argparse.BooleanOptionalAction, default=None,
+                   help="open a GitOps PR instead of prompting (default: follow config)")
 
     lp = sub.add_parser("loop", help="autonomous loop: detect→diagnose→plan→(auto|approve)→verify")
     lp.add_argument("--auto", action="store_true", help="auto-apply low-risk fixes")
     lp.add_argument("--once", action="store_true", help="single pass then exit")
     lp.add_argument("--interval", type=int, default=15, help="seconds between passes (default 15)")
+    lp.add_argument("--pr", action=argparse.BooleanOptionalAction, default=None,
+                    help="open a PR for medium/high-risk fixes (default: follow config)")
 
     rn = sub.add_parser("run", help="one autonomous pass (auto-apply low-risk) — the quickstart")
     rn.add_argument("--interval", type=int, default=15, help=argparse.SUPPRESS)
+    rn.add_argument("--pr", action=argparse.BooleanOptionalAction, default=None,
+                    help="open a PR for medium/high-risk fixes (default: follow config)")
 
     w = sub.add_parser("watch", help="live terminal dashboard")
     w.add_argument("--interval", type=int, default=5, help="refresh seconds (default 5)")

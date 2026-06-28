@@ -10,6 +10,7 @@ from typing import Any
 OPEN = "open"
 DIAGNOSED = "diagnosed"
 AWAITING_APPROVAL = "awaiting_approval"
+PR_OPENED = "pr_opened"          # a GitOps PR carries the fix; waiting on human merge
 REMEDIATING = "remediating"
 RESOLVED = "resolved"
 FAILED = "failed"

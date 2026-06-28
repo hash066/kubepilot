@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubepilot
+  namespace: kubepilot-system
+  labels:
+    app.kubernetes.io/name: kubepilot
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate            # single writer of the state volume
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubepilot
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubepilot
+    spec:
+      serviceAccountName: kubepilot
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kubepilot
+          image: ghcr.io/hash066/kubepilot:latest
+          # Continuous loop: auto-apply low-risk, PR/queue the rest. Use --no-pr to force
+          # the queue, or drop --auto for read-only preview.
+          args: ["loop", "--auto", "--interval", "30"]
+          envFrom:
+            - secretRef:
+                name: kubepilot-secrets   # supplies GITHUB_TOKEN for the PR path
+                optional: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/kubepilot
+            - name: config
+              mountPath: /etc/kubepilot
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: kubepilot-state
+        - name: config
+          configMap:
+            name: kubepilot-config
+        - name: tmp
+          emptyDir: {}
