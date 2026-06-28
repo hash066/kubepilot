@@ -1,0 +1,4 @@
+# Shell scripts must stay LF — they run in the Linux container; a CRLF shebang line
+# breaks the interpreter (`/bin/sh^M: bad interpreter`).
+*.sh text eol=lf
+deploy/entrypoint.sh text eol=lf
