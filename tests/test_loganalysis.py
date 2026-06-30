@@ -41,17 +41,73 @@ def test_log_diagnosis_valid_and_strict():
 
 
 # ── router selection (stdlib, no pydantic needed) ─────────────────────────────
-def test_provider_name_default_is_remote(monkeypatch):
+def test_provider_name_default_is_off(monkeypatch):
+    # Nothing configured → deterministic only. No hosted endpoint is reached by default.
     monkeypatch.delenv("KUBEPILOT_LOG_PROVIDER", raising=False)
     monkeypatch.delenv("KUBEPILOT_OLLAMA_HOST", raising=False)
-    assert provider_name() == "remote"
-
-
-def test_provider_name_off_and_ollama(monkeypatch):
-    monkeypatch.setenv("KUBEPILOT_LOG_PROVIDER", "off")
+    monkeypatch.delenv("KUBEPILOT_LLM_KEY", raising=False)
     assert provider_name() == "off"
+
+
+def test_provider_name_openai_when_llm_configured(monkeypatch):
+    monkeypatch.delenv("KUBEPILOT_LOG_PROVIDER", raising=False)
+    monkeypatch.delenv("KUBEPILOT_OLLAMA_HOST", raising=False)
+    assert provider_name(llm_configured=True) == "openai"
+
+
+def test_provider_name_explicit_overrides(monkeypatch):
+    monkeypatch.setenv("KUBEPILOT_LOG_PROVIDER", "off")
+    assert provider_name(llm_configured=True) == "off"   # explicit off wins
     monkeypatch.setenv("KUBEPILOT_LOG_PROVIDER", "ollama")
     assert provider_name() == "ollama"
+    monkeypatch.setenv("KUBEPILOT_LOG_PROVIDER", "openai")
+    assert provider_name() == "openai"
+
+
+def test_router_selects_openai_only_when_complete(monkeypatch):
+    monkeypatch.delenv("KUBEPILOT_LOG_PROVIDER", raising=False)
+    monkeypatch.delenv("KUBEPILOT_OLLAMA_HOST", raising=False)
+    full = LogRCARouter(llm_base_url="https://x/v1", llm_model="m", llm_key="k")
+    assert full.name() == "openai" and full._provider() is not None
+    partial = LogRCARouter(llm_base_url="https://x/v1", llm_key="k")  # no model
+    assert partial.name() == "off" and partial._provider() is None
+
+
+def test_openai_provider_parses_chat_completion(monkeypatch):
+    import json as _json
+
+    from kubepilot.loganalysis import openai_provider as op
+
+    class _Resp:
+        def __init__(self, payload):
+            self._b = _json.dumps(payload).encode()
+
+        def read(self):
+            return self._b
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    captured = {}
+
+    def fake_urlopen(req, timeout=30):
+        captured["url"] = req.full_url
+        captured["auth"] = req.headers.get("Authorization")
+        # model returns the verdict fenced in markdown — provider must still parse it.
+        content = '```json\n{"reason":"DB pool exhausted","confidence":91,' \
+                  '"culprit_process":"spring:HikariCP"}\n```'
+        return _Resp({"choices": [{"message": {"content": content}}]})
+
+    monkeypatch.setattr(op.urllib.request, "urlopen", fake_urlopen)
+    prov = op.OpenAICompatProvider("https://api.studio.nebius.ai/v1", api_key="sk-x", model="m")
+    diag = prov.analyze(["ERROR HikariPool timeout"], {"reason": "CrashLoopBackOff",
+                                                        "namespace": "shop", "workload": "api"})
+    assert diag.reason == "DB pool exhausted" and diag.confidence == 91
+    assert captured["url"].endswith("/chat/completions")
+    assert captured["auth"] == "Bearer sk-x"
 
 
 def test_router_analyze_degrades_to_none(monkeypatch):

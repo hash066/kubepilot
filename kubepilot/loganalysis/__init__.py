@@ -9,10 +9,12 @@ status object.
 Design:
 
 * :class:`~kubepilot.loganalysis.base.LogAnalyzer` — the pluggable interface.
-* :class:`~kubepilot.loganalysis.remote.RemoteSLMProvider` — default, zero-friction:
-  POSTs scrubbed log chunks to a hosted, fine-tuned small model. No API key.
+* :class:`~kubepilot.loganalysis.openai_provider.OpenAICompatProvider` — opt-in, BYO key:
+  any OpenAI-compatible endpoint (Nebius AI Studio / OpenAI / Together / local vLLM).
 * :class:`~kubepilot.loganalysis.ollama.OllamaLocalProvider` — air-gapped: a local
   Ollama model, nothing leaves the machine.
+* :class:`~kubepilot.loganalysis.remote.RemoteSLMProvider` — a future keyless hosted proxy
+  (explicit opt-in; not the default — the deterministic engine is).
 * :func:`~kubepilot.loganalysis.scrub.prepare_logs` — caps + de-noises + scrubs PII
   *before* anything is sent anywhere.
 * :class:`~kubepilot.loganalysis.router.LogRCARouter` — picks the provider.

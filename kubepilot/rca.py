@@ -260,6 +260,9 @@ def enrich_with_logs(
     api_url: str = "",
     api_key: str = "",
     tenant: str = "default",
+    llm_base_url: str = "",
+    llm_model: str = "",
+    llm_key: str = "",
 ) -> tuple[Plan, list[str]]:
     """Attach a tier-two ``log_diagnosis`` to *opaque* crashes only.
 
@@ -275,7 +278,8 @@ def enrich_with_logs(
     from .loganalysis import scrub  # lazy: scrub is stdlib, router pulls the [llm] extra
     from .loganalysis.router import LogRCARouter
 
-    router = LogRCARouter(api_url=api_url, api_key=api_key, tenant=tenant)
+    router = LogRCARouter(api_url=api_url, api_key=api_key, tenant=tenant,
+                          llm_base_url=llm_base_url, llm_model=llm_model, llm_key=llm_key)
     if router.name() == "off":
         return plan, notes
 

@@ -1,5 +1,9 @@
 # KubePilot
 
+[![CI](https://github.com/hash066/kubepilot/actions/workflows/ci.yml/badge.svg)](https://github.com/hash066/kubepilot/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/kubepilot)](https://pypi.org/project/kubepilot/)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 > **Remediation playbooks you can version-control, test, and ship like application code.**
 
 A CLI-first Kubernetes SRE loop that runs autonomously in your terminal: detect incidents, diagnose the root cause, compile the fix into a **structured, bounded kubectl action** (never a shell string), apply it automatically if it's low-risk — or queue it for your approval if it isn't. The deterministic engine resolves ~90% of incidents with **zero tokens**; a tier-two model is consulted only for opaque application crashes, and only after the logs are scrubbed of secrets.
@@ -51,6 +55,7 @@ The fix to "OOMKilled containers" is always the same. So are the fixes to ImageP
 ```bash
 pip install kubepilot              # deterministic core — zero third-party deps
 pip install 'kubepilot[llm]'       # + tier-two log analysis (adds pydantic)
+pipx install kubepilot             # or, isolated; pipx run kubepilot demo for a one-shot try
 ```
 
 The core is **standard-library only** — nothing reaches the network or a model. `kubectl` is used only in live mode (KubePilot inherits your existing kubeconfig auth, including cloud exec plugins). Try it immediately, no cluster and no key:
@@ -211,18 +216,26 @@ The bundled **ClusterRole is the action allowlist in RBAC form** — reads for d
 | `KUBEPILOT_SKILLS_DIR` | `./skills` | Override the skills library path |
 | `KUBEPILOT_HOME` | `~/.kubepilot` | State, audit log, config |
 | `KUBEPILOT_NAMESPACE` | (all) | Default namespace |
-| `KUBEPILOT_LOG_PROVIDER` | `remote` | Tier-two log RCA: `remote` · `ollama` · `off` |
+| `KUBEPILOT_LOG_PROVIDER` | `off` | Tier-two log RCA: `off` · `openai` · `ollama` · `remote` |
+| `KUBEPILOT_LLM_BASE_URL` | (unset) | OpenAI-compatible endpoint (Nebius/OpenAI/…) for `openai` |
+| `KUBEPILOT_LLM_MODEL` | (unset) | Model id for the `openai` provider |
+| `KUBEPILOT_LLM_KEY` | (unset) | Your LLM API key (env only) — all three engage the AI |
 | `KUBEPILOT_OLLAMA_HOST` | `http://localhost:11434` | Air-gapped local model endpoint |
 | `KUBEPILOT_GIT_REPO` | (unset) | GitOps PR target `owner/repo` for the hybrid write model |
 | `GITHUB_TOKEN` | (unset) | PR token (env / mounted Secret only) — enables the PR path |
 
-**The deterministic engine is fully offline and needs nothing.** It alone resolves the structured ~90% (OOMKilled, ImagePull, ConfigError, …) at zero token cost — the `demo` and `--sim` runs use only this. The tier-two model is consulted *only* for opaque application crashes (`CrashLoopBackOff`, `HighRestarts`):
+**The deterministic engine is fully offline and needs nothing.** It alone resolves the structured ~90% (OOMKilled, ImagePull, ConfigError, …) at zero token cost — the `demo` and `--sim` runs use only this. The tier-two model is **opt-in** and consulted *only* for opaque application crashes (`CrashLoopBackOff`, `HighRestarts`):
 
-- **`remote`** (default, zero-friction) — POSTs **scrubbed** log chunks to a hosted, fine-tuned small model. No API key.
+- **`off`** (default) — deterministic only. No model, no network. Nothing is configured out of the box, so nothing is sent anywhere.
+- **`openai`** (BYO key) — point at any OpenAI-compatible endpoint with **your own** key:
+  ```bash
+  export KUBEPILOT_LLM_BASE_URL=https://api.studio.nebius.ai/v1   # Nebius / OpenAI / Together / vLLM
+  export KUBEPILOT_LLM_MODEL=Qwen/Qwen2.5-Coder-7B-Instruct
+  export KUBEPILOT_LLM_KEY=...                                    # engages only when all three are set
+  ```
 - **`ollama`** (air-gapped) — a local model; nothing leaves the machine. Needs the `[llm]` extra.
-- **`off`** — disable tier-two entirely; deterministic only.
 
-Logs are capped and stripped of JWTs, passwords, tokens, and IPs **before** anything is sent ([scrub.py](kubepilot/loganalysis/scrub.py)). See [SECURITY.md](SECURITY.md).
+All three need `pip install 'kubepilot[llm]'`. Logs are capped and stripped of JWTs, passwords, tokens, and IPs **before** anything is sent ([scrub.py](kubepilot/loganalysis/scrub.py)). See [SECURITY.md](SECURITY.md).
 
 ---
 

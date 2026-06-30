@@ -2,9 +2,12 @@
 
 Selection precedence (cheap, stdlib-only, safe to call from `kubepilot config`):
 
-1. ``KUBEPILOT_LOG_PROVIDER`` env — ``remote`` | ``ollama`` | ``off``/``none``.
-2. ``ollama`` is implied when ``KUBEPILOT_OLLAMA_HOST`` is set.
-3. otherwise ``remote`` (the zero-friction hosted default).
+1. ``KUBEPILOT_LOG_PROVIDER`` env — ``openai`` | ``ollama`` | ``remote`` | ``off``/``none``.
+2. ``openai`` (BYO key, any OpenAI-compatible endpoint) when an LLM base-url + model + key
+   are configured.
+3. ``ollama`` when ``KUBEPILOT_OLLAMA_HOST`` is set.
+4. otherwise ``off`` — the deterministic engine is the default; tier-two is opt-in, so there
+   is no hosted endpoint reached unless you ask for one.
 
 ``analyze`` lazily imports the chosen provider (which pulls in pydantic via the
 ``[llm]`` extra) and is **defensive by construction**: a missing extra, an unreachable
@@ -23,40 +26,60 @@ if TYPE_CHECKING:  # avoid importing pydantic-backed schema at module load
 _OFF = {"off", "none", "disabled", "0", "false"}
 
 
-def provider_name(api_url: str = "") -> str:
-    """Resolve the active provider id without importing it (no pydantic needed)."""
+def provider_name(llm_configured: bool = False) -> str:
+    """Resolve the active provider id without importing it (no pydantic needed).
+
+    ``llm_configured`` is the caller's verdict (from config) that a BYO-key OpenAI-compatible
+    endpoint is fully set up (base-url + model + key)."""
     env = (os.environ.get("KUBEPILOT_LOG_PROVIDER") or "").strip().lower()
     if env in _OFF:
         return "off"
-    if env in ("remote", "ollama"):
+    if env in ("openai", "remote", "ollama"):
         return env
     if os.environ.get("KUBEPILOT_OLLAMA_HOST"):
         return "ollama"
-    return "remote"
+    if llm_configured:
+        return "openai"
+    return "off"
 
 
 class LogRCARouter:
     """Picks and drives the tier-two provider for a single incident."""
 
-    def __init__(self, api_url: str = "", api_key: str = "", tenant: str = "default") -> None:
+    def __init__(self, api_url: str = "", api_key: str = "", tenant: str = "default", *,
+                 llm_base_url: str = "", llm_model: str = "", llm_key: str = "") -> None:
         self.api_url = api_url
         self.api_key = api_key
         self.tenant = tenant
+        self.llm_base_url = llm_base_url
+        self.llm_model = llm_model
+        self.llm_key = llm_key
+
+    def _llm_configured(self) -> bool:
+        return bool(self.llm_base_url and self.llm_model and self.llm_key)
 
     def name(self) -> str:
-        return provider_name(self.api_url)
+        return provider_name(self._llm_configured())
 
     def _provider(self):  # -> LogAnalyzer | None ; imports pydantic-backed code lazily
         name = self.name()
         if name == "off":
             return None
+        if name == "openai":
+            from .openai_provider import OpenAICompatProvider
+            base = self.llm_base_url or os.environ.get("KUBEPILOT_LLM_BASE_URL", "")
+            model = self.llm_model or os.environ.get("KUBEPILOT_LLM_MODEL", "")
+            key = self.llm_key or os.environ.get("KUBEPILOT_LLM_KEY", "")
+            if not (base and model and key):
+                return None  # explicitly requested but incomplete — degrade, don't guess
+            return OpenAICompatProvider(base, api_key=key, model=model)
         if name == "ollama":
             from .ollama import OllamaLocalProvider
             host = os.environ.get("KUBEPILOT_OLLAMA_HOST", "http://localhost:11434")
             model = os.environ.get("KUBEPILOT_OLLAMA_MODEL", "qwen2.5-coder:1.5b")
             return OllamaLocalProvider(host, model=model)
+        # remote: the future keyless proxy (explicit opt-in only — no dead default).
         from .remote import DEFAULT_CLOUD_URL, RemoteSLMProvider
-        # A self-hosted control plane (api_url) takes precedence over the cloud default.
         url = self.api_url or os.environ.get("KUBEPILOT_CLOUD_URL", DEFAULT_CLOUD_URL)
         return RemoteSLMProvider(url, api_key=self.api_key, tenant=self.tenant)
 

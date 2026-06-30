@@ -57,6 +57,11 @@ class Config:
     git_base_branch: str = "main"
     git_manifest_path: str = "clusters/{namespace}/{workload}.patch.json"
     github_token: str = ""        # never persisted to config.toml — env only
+    # Tier-two log RCA (opt-in, BYO key): any OpenAI-compatible endpoint (Nebius/OpenAI/…).
+    # All three must be set for the `openai` provider to engage; otherwise tier-two is off.
+    llm_base_url: str = ""        # e.g. https://api.studio.nebius.ai/v1
+    llm_model: str = ""           # e.g. Qwen/Qwen2.5-Coder-7B-Instruct
+    llm_key: str = ""             # secret — env only, never persisted to config.toml
 
     @classmethod
     def load(cls) -> "Config":
@@ -73,6 +78,8 @@ class Config:
                 cfg.git_repo = str(data.get("git_repo", cfg.git_repo))
                 cfg.git_base_branch = str(data.get("git_base_branch", cfg.git_base_branch))
                 cfg.git_manifest_path = str(data.get("git_manifest_path", cfg.git_manifest_path))
+                cfg.llm_base_url = str(data.get("llm_base_url", cfg.llm_base_url))
+                cfg.llm_model = str(data.get("llm_model", cfg.llm_model))
             except Exception:
                 pass
         cfg.api_url = os.environ.get("KUBEPILOT_API_URL", cfg.api_url)
@@ -85,6 +92,9 @@ class Config:
         # The PR token is a secret: read it only from the environment (a mounted Secret
         # in-cluster), never from config.toml on disk.
         cfg.github_token = os.environ.get("GITHUB_TOKEN", cfg.github_token)
+        cfg.llm_base_url = os.environ.get("KUBEPILOT_LLM_BASE_URL", cfg.llm_base_url)
+        cfg.llm_model = os.environ.get("KUBEPILOT_LLM_MODEL", cfg.llm_model)
+        cfg.llm_key = os.environ.get("KUBEPILOT_LLM_KEY", cfg.llm_key)  # secret — env only
         if os.environ.get("KUBEPILOT_USE_LLM"):
             cfg.use_llm = os.environ["KUBEPILOT_USE_LLM"].lower() in ("1", "true", "yes")
         # Having an API URL configured implies the LLM path is desired.
@@ -98,9 +108,16 @@ class Config:
     def redacted_token(self) -> str:
         return _redact(self.github_token)
 
+    def redacted_llm_key(self) -> str:
+        return _redact(self.llm_key)
+
     def gitops_enabled(self) -> bool:
         """PR-high path is live only when a repo *and* a token are both present."""
         return bool(self.git_repo and self.github_token)
+
+    def llm_configured(self) -> bool:
+        """The BYO-key OpenAI-compatible provider engages only when fully configured."""
+        return bool(self.llm_base_url and self.llm_model and self.llm_key)
 
 
 def _redact(secret: str) -> str:

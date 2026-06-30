@@ -58,6 +58,12 @@ tenant_id = "default"
 # git_repo = "owner/cluster-config"
 # git_base_branch = "main"
 # git_manifest_path = "clusters/{namespace}/{workload}.patch.json"
+
+# Tier-two AI log RCA (opt-in, bring-your-own key). Point at any OpenAI-compatible
+# endpoint — Nebius AI Studio, OpenAI, Together, a local vLLM. The deterministic engine
+# stays the default; AI engages only when all three are set (key via KUBEPILOT_LLM_KEY env).
+# llm_base_url = "https://api.studio.nebius.ai/v1"
+# llm_model = "Qwen/Qwen2.5-Coder-7B-Instruct"
 """
 
 
@@ -94,6 +100,7 @@ def _diagnose(ctx: Ctx, inc: Incident) -> Plan:
     plan, notes = rca.enrich_with_logs(
         inc, plan, sim=ctx.sim, context=ctx.context or "",
         api_url=ctx.cfg.api_url, api_key=ctx.cfg.api_key, tenant=ctx.cfg.tenant_id,
+        llm_base_url=ctx.cfg.llm_base_url, llm_model=ctx.cfg.llm_model, llm_key=ctx.cfg.llm_key,
     )
     if notes and not ctx.json_out:
         for note in notes:
@@ -523,19 +530,22 @@ def cmd_config(ctx: Ctx, args: argparse.Namespace) -> int:
     cfg = ctx.cfg
     if ctx.json_out:
         _emit_json({"api_url": cfg.api_url, "tenant_id": cfg.tenant_id, "model": cfg.model,
-                    "use_llm": cfg.use_llm, "log_provider": provider_name(cfg.api_url),
+                    "use_llm": cfg.use_llm, "log_provider": provider_name(cfg.llm_configured()),
+                    "llm_base_url": cfg.llm_base_url, "llm_model": cfg.llm_model,
                     "git_repo": cfg.git_repo, "pr_path": cfg.gitops_enabled(),
                     "skills_dir": str(cfgmod.skills_dir()), "home": str(cfgmod.home_dir())})
         return 0
     print(colors.bold("KubePilot configuration"))
-    from .loganalysis.router import provider_name
     print(f"  mode        {'LLM (control-plane)' if cfg.use_llm and cfg.api_url else 'offline (skills engine)'}")
     print(f"  api_url     {cfg.api_url or colors.dim('(unset — offline)')}")
     print(f"  tenant_id   {cfg.tenant_id}")
     print(f"  api_key     {cfg.redacted_key()}")
     print(f"  model       {cfg.model or colors.dim('(control-plane default)')}")
-    print(f"  log-rca     {provider_name(cfg.api_url)}  "
-          f"{colors.dim('(tier-two; opaque crashes only)')}")
+    print(f"  log-rca     {provider_name(cfg.llm_configured())}  "
+          f"{colors.dim('(tier-two; opaque crashes only — deterministic by default)')}")
+    print(f"  llm-url     {cfg.llm_base_url or colors.dim('(unset — AI off)')}")
+    print(f"  llm-model   {cfg.llm_model or colors.dim('(unset)')}")
+    print(f"  llm-key     {cfg.redacted_llm_key()}")
     print(f"  git-repo    {cfg.git_repo or colors.dim('(unset — PR path off)')}")
     print(f"  git-token   {cfg.redacted_token()}")
     print(f"  pr-path     {colors.green('on') if cfg.gitops_enabled() else colors.dim('off')}  "

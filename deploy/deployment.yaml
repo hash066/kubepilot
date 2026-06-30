@@ -26,7 +26,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: kubepilot
-          image: ghcr.io/hash066/kubepilot:latest
+          image: ghcr.io/hash066/kubepilot:v0.1.0
           # Continuous loop: auto-apply low-risk, PR/queue the rest. Use --no-pr to force
           # the queue, or drop --auto for read-only preview.
           args: ["loop", "--auto", "--interval", "30"]
