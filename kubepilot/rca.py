@@ -193,6 +193,7 @@ def _llm_plan(inc: Incident, api_url: str, api_key: str, tenant: str) -> Plan | 
     rca = data.get("rca", data) if isinstance(data, dict) else None
     if not isinstance(rca, dict) or "root_cause" not in rca:
         return None
+    remote_incident_id = str(data.get("incident_id", "")) if isinstance(data, dict) else ""
     rem = rca.get("remediation") or {}
     risk = rem.get("risk") if rem.get("risk") in ("low", "medium", "high") else "medium"
     cmds = [str(c) for c in (rem.get("commands") or [])][:8]
@@ -214,6 +215,7 @@ def _llm_plan(inc: Incident, api_url: str, api_key: str, tenant: str) -> Plan | 
         confidence=float(rca.get("confidence") or 0.7),
         source="llm",
         unsafe=unsafe,
+        remote_incident_id=remote_incident_id,
     )
 
 

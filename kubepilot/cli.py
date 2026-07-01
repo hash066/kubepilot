@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import __version__, audit, cluster, colors, config as cfgmod, gitops, rca, state
+from . import __version__, audit, cluster, colors, config as cfgmod, gitops, rca, state, uplink
 from .config import Config
 from .models import PR_OPENED, Incident, Plan
 from .policy import APPROVE, AUTO, RemediationPolicy
@@ -49,6 +49,11 @@ _CONFIG_TEMPLATE = """\
 # api_key = ""
 tenant_id = "default"
 
+# Fleet uplink (open-core → SaaS): name this cluster to report its health snapshots to
+# the control plane above, so a multi-cluster dashboard can aggregate the fleet. Off until
+# BOTH api_url and cluster_id are set — the core never phones home by default.
+# cluster_id = "prod-eu-1"
+
 # Force the LLM path on/off (defaults on when api_url is set).
 # use_llm = false
 
@@ -77,6 +82,13 @@ class Ctx:
     cfg: Config = None  # type: ignore[assignment]
     registry: SkillRegistry = None  # type: ignore[assignment]
     policy: RemediationPolicy = None  # type: ignore[assignment]
+    uplink: Any = None  # fleet telemetry client, or None (sim / not configured)
+
+
+def _report_snapshot(ctx: "Ctx", snap: Any, open_incidents: int) -> None:
+    """Best-effort fleet snapshot report (no-op when the uplink is off / in --sim)."""
+    if ctx.uplink is not None:
+        ctx.uplink.report_snapshot(snap.to_dict(), open_incidents=open_incidents)
 
 
 def _emit_json(obj: Any) -> None:
@@ -163,6 +175,7 @@ def cmd_status(ctx: Ctx, args: argparse.Namespace) -> int:
     for inc in incidents:
         state.upsert(inc)
     open_now = [i for i in state.all_incidents() if i.get("status") != "resolved"]
+    _report_snapshot(ctx, snap, open_incidents=len(open_now))
 
     if ctx.json_out:
         _emit_json({"snapshot": snap.to_dict(), "incidents": open_now})
@@ -260,6 +273,11 @@ def _remediate(ctx: Ctx, inc: Incident, plan: Plan, *, approved_by: str,
     audit.record("remediate", incident=inc.id, reason=inc.reason, skill=plan.skill,
                  action=plan.action, risk=plan.risk, approved_by=approved_by,
                  result=new_status, commands=plan.commands)
+    # Fleet uplink: report the outcome when the control plane already tracks this incident
+    # (the LLM /diagnose path returns an id). Best-effort; never blocks.
+    if ctx.uplink is not None and plan.remote_incident_id:
+        ctx.uplink.report_remediation(plan.remote_incident_id, action=plan.action,
+                                      target=inc.target, ok=ok, detail=f"kubepilot:{approved_by}")
     return ok
 
 
@@ -359,7 +377,9 @@ def _route_to_approval(ctx: Ctx, inc: Incident, plan: Plan, use_pr: bool) -> str
 
 
 def _loop_pass(ctx: Ctx, auto: bool, use_pr: bool) -> dict[str, int]:
-    incidents = _open_incidents(ctx)
+    incidents, snap = cluster.scan(ctx.sim, ctx.namespace, ctx.context)
+    for inc in incidents:
+        state.upsert(inc)
     counts = {"auto": 0, "pr": 0, "awaiting": 0, "handled": 0}
     for inc in incidents:
         try:
@@ -384,6 +404,7 @@ def _loop_pass(ctx: Ctx, auto: bool, use_pr: bool) -> dict[str, int]:
                 counts["awaiting"] += 1
         except Exception as exc:  # a single bad incident must not kill the daemon
             print(colors.red(f"      ✗ error handling {inc.id}: {exc}"))
+    _report_snapshot(ctx, snap, open_incidents=counts["awaiting"] + counts["pr"])
     return counts
 
 
@@ -533,6 +554,7 @@ def cmd_config(ctx: Ctx, args: argparse.Namespace) -> int:
                     "use_llm": cfg.use_llm, "log_provider": provider_name(cfg.llm_configured()),
                     "llm_base_url": cfg.llm_base_url, "llm_model": cfg.llm_model,
                     "git_repo": cfg.git_repo, "pr_path": cfg.gitops_enabled(),
+                    "cluster_id": cfg.cluster_id, "uplink": cfg.uplink_enabled(),
                     "skills_dir": str(cfgmod.skills_dir()), "home": str(cfgmod.home_dir())})
         return 0
     print(colors.bold("KubePilot configuration"))
@@ -550,6 +572,9 @@ def cmd_config(ctx: Ctx, args: argparse.Namespace) -> int:
     print(f"  git-token   {cfg.redacted_token()}")
     print(f"  pr-path     {colors.green('on') if cfg.gitops_enabled() else colors.dim('off')}  "
           f"{colors.dim('(medium/high-risk fixes open a PR)')}")
+    print(f"  cluster-id  {cfg.cluster_id or colors.dim('(unset — fleet uplink off)')}")
+    print(f"  uplink      {colors.green('on') if cfg.uplink_enabled() else colors.dim('off')}  "
+          f"{colors.dim('(reports snapshots to the control plane)')}")
     print(f"  skills_dir  {cfgmod.skills_dir()}")
     print(f"  home        {cfgmod.home_dir()}")
     return 0
@@ -833,6 +858,8 @@ def main(argv: list[str] | None = None) -> int:
         registry=SkillRegistry.load(),
         policy=RemediationPolicy.load(),
     )
+    # Fleet uplink: only outside --sim, and only when a control plane + cluster_id are set.
+    ctx.uplink = None if ctx.sim else uplink.from_config(ctx.cfg)
     if ctx.json_out:
         colors.set_enabled(False)
 

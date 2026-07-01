@@ -80,6 +80,9 @@ class Plan:
     unsafe: bool = False
     # Optional LLM log-analysis enrichment (reason / confidence / culprit_process).
     log_diagnosis: dict[str, Any] | None = None
+    # Control-plane incident id when the LLM path registered this incident upstream —
+    # lets the fleet uplink report the remediation outcome against it.
+    remote_incident_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

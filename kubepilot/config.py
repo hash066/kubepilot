@@ -62,6 +62,10 @@ class Config:
     llm_base_url: str = ""        # e.g. https://api.studio.nebius.ai/v1
     llm_model: str = ""           # e.g. Qwen/Qwen2.5-Coder-7B-Instruct
     llm_key: str = ""             # secret — env only, never persisted to config.toml
+    # Fleet uplink (open-core → SaaS): when a cluster_id *and* api_url are set, KubePilot
+    # reports cluster snapshots (and LLM-path remediations) to the control plane so a
+    # multi-cluster dashboard can aggregate them. Off by default — the core stays local.
+    cluster_id: str = ""          # this cluster's fleet name, e.g. "prod-eu-1"
 
     @classmethod
     def load(cls) -> "Config":
@@ -80,6 +84,7 @@ class Config:
                 cfg.git_manifest_path = str(data.get("git_manifest_path", cfg.git_manifest_path))
                 cfg.llm_base_url = str(data.get("llm_base_url", cfg.llm_base_url))
                 cfg.llm_model = str(data.get("llm_model", cfg.llm_model))
+                cfg.cluster_id = str(data.get("cluster_id", cfg.cluster_id))
             except Exception:
                 pass
         cfg.api_url = os.environ.get("KUBEPILOT_API_URL", cfg.api_url)
@@ -95,6 +100,7 @@ class Config:
         cfg.llm_base_url = os.environ.get("KUBEPILOT_LLM_BASE_URL", cfg.llm_base_url)
         cfg.llm_model = os.environ.get("KUBEPILOT_LLM_MODEL", cfg.llm_model)
         cfg.llm_key = os.environ.get("KUBEPILOT_LLM_KEY", cfg.llm_key)  # secret — env only
+        cfg.cluster_id = os.environ.get("KUBEPILOT_CLUSTER_ID", cfg.cluster_id)
         if os.environ.get("KUBEPILOT_USE_LLM"):
             cfg.use_llm = os.environ["KUBEPILOT_USE_LLM"].lower() in ("1", "true", "yes")
         # Having an API URL configured implies the LLM path is desired.
@@ -118,6 +124,11 @@ class Config:
     def llm_configured(self) -> bool:
         """The BYO-key OpenAI-compatible provider engages only when fully configured."""
         return bool(self.llm_base_url and self.llm_model and self.llm_key)
+
+    def uplink_enabled(self) -> bool:
+        """Fleet telemetry uplink is live only when a control plane *and* a cluster id
+        are both set — so the open-core install never phones home by default."""
+        return bool(self.api_url and self.cluster_id)
 
 
 def _redact(secret: str) -> str:

@@ -195,6 +195,10 @@ kubectl -n kubepilot-system logs -f deploy/kubepilot
 
 The bundled **ClusterRole is the action allowlist in RBAC form** — reads for detection plus only the `patch`/`update` verbs the compiler emits; no `create`/`delete`/`exec`, no `secrets`, no wildcards. The pod runs non-root, read-only-rootfs, all caps dropped. Full guide: **[deploy/README.md](deploy/README.md)**.
 
+### Fleet mode (multi-cluster)
+
+Optionally, many clusters can report snapshots + remediations to a control plane for one aggregated **fleet dashboard** — set a `cluster_id` + `api_url` to turn it on (off by default; the core never phones home). This is the open-core → SaaS boundary. See **[docs/fleet.md](docs/fleet.md)**.
+
 ---
 
 ## CI integration
@@ -223,6 +227,7 @@ The bundled **ClusterRole is the action allowlist in RBAC form** — reads for d
 | `KUBEPILOT_OLLAMA_HOST` | `http://localhost:11434` | Air-gapped local model endpoint |
 | `KUBEPILOT_GIT_REPO` | (unset) | GitOps PR target `owner/repo` for the hybrid write model |
 | `GITHUB_TOKEN` | (unset) | PR token (env / mounted Secret only) — enables the PR path |
+| `KUBEPILOT_CLUSTER_ID` | (unset) | Name this cluster to enable the fleet uplink (with `api_url`) |
 
 **The deterministic engine is fully offline and needs nothing.** It alone resolves the structured ~90% (OOMKilled, ImagePull, ConfigError, …) at zero token cost — the `demo` and `--sim` runs use only this. The tier-two model is **opt-in** and consulted *only* for opaque application crashes (`CrashLoopBackOff`, `HighRestarts`):
 
