@@ -117,6 +117,13 @@ def _diagnose(ctx: Ctx, inc: Incident) -> Plan:
     if notes and not ctx.json_out:
         for note in notes:
             print(f"      {colors.dim(note)}")
+    # Fleet: register the detected incident upstream (once) so the dashboard sees it and the
+    # remediation outcome can be reported against it. The LLM path already has an id from
+    # /diagnose; the offline path registers here via /incidents. Best-effort, never blocks.
+    if ctx.uplink is not None and not plan.remote_incident_id:
+        rid = ctx.uplink.report_incident(inc.to_dict(), plan.to_dict())
+        if rid:
+            plan.remote_incident_id = rid
     return plan
 
 

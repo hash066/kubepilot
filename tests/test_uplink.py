@@ -10,6 +10,12 @@ from kubepilot import cli, uplink
 
 
 class _CM:
+    def __init__(self, body: bytes = b"{}"):
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
     def __enter__(self):
         return self
 
@@ -17,8 +23,9 @@ class _CM:
         return False
 
 
-def _capture(monkeypatch) -> list[dict]:
+def _capture(monkeypatch, response: dict | None = None) -> list[dict]:
     calls: list[dict] = []
+    body = json.dumps(response or {}).encode()
 
     def fake_urlopen(req, timeout=10):
         # urllib stores header keys capitalized (X-tenant-id); HTTP is case-insensitive,
@@ -31,7 +38,7 @@ def _capture(monkeypatch) -> list[dict]:
             "auth": hdrs.get("authorization"),
             "body": json.loads(req.data.decode()),
         })
-        return _CM()
+        return _CM(body)
 
     monkeypatch.setattr(uplink.urllib.request, "urlopen", fake_urlopen)
     return calls
@@ -54,6 +61,30 @@ def test_report_snapshot_shape(monkeypatch):
     assert c["body"]["cluster"] == "prod-eu-1"
     assert c["body"]["pods_healthy"] == 8 and c["body"]["health_score"] == 80.0
     assert c["body"]["detail"]["open_incidents"] == 3
+
+
+# ── incident ingest ──────────────────────────────────────────────────────────────
+def test_report_incident_returns_upstream_id(monkeypatch):
+    calls = _capture(monkeypatch, response={"incident_id": "cp-123", "created": True})
+    inc = {"namespace": "shop", "kind": "Pod", "name": "cart-x", "reason": "OOMKilled",
+           "severity": "high"}
+    plan = {"summary": "raise mem", "root_cause": "oom", "confidence": 0.9,
+            "action": "bump-memory-limit", "risk": "low"}
+    rid = _client().report_incident(inc, plan)
+    assert rid == "cp-123"
+    body = calls[0]["body"]
+    assert calls[0]["url"].endswith("/v1/k8s/incidents")
+    assert body["cluster"] == "prod-eu-1" and body["reason"] == "OOMKilled"
+    assert body["action"] == "bump-memory-limit"
+    assert body["target"] == "shop/Pod/cart-x"
+
+
+def test_report_incident_none_on_error(monkeypatch):
+    def boom(_req, timeout=10):
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr(uplink.urllib.request, "urlopen", boom)
+    assert _client().report_incident({"name": "x"}, {}) is None
 
 
 # ── remediation ──────────────────────────────────────────────────────────────────

@@ -35,23 +35,24 @@ the Secret.
 
 | Event | Endpoint | When |
 |---|---|---|
+| **Detected incident** + local diagnosis (reason, summary, proposed fix) | `POST /v1/k8s/incidents` | every diagnosis, incl. the *offline* engine — de-duped by signature upstream |
 | **Cluster snapshot** (pods healthy/total, cost, waste, security findings, open incidents) | `POST /v1/k8s/snapshot` | every `status` / `loop` pass |
-| **Remediation outcome** (action, target, applied/failed) | `POST /v1/k8s/remediate` | after a fix, for incidents the control plane already tracks (the LLM `/diagnose` path returns the id) |
+| **Remediation outcome** (action, target, applied/failed) | `POST /v1/k8s/remediate` | after a fix, against the incident's upstream id |
 
-Snapshots need only a `cluster_id`; the control plane's `ClusterSnapshotIn` already carries a
-`cluster` field and `IncidentOut` is cluster-aware, so the backend can group by cluster now.
+Every incident is cluster-tagged (`cluster_id`), and the returned control-plane id is used to
+report the remediation outcome — so a fully **offline**-diagnosed cluster still populates the
+fleet view end-to-end. Verified live over HTTP: report incident → snapshot → remediate → the
+incident shows `resolved` and cluster-tagged via `GET /v1/k8s/{incidents,overview,audit}`.
 
 ## What's NOT wired yet (the next steps to a sellable dashboard)
 
-1. **Offline-incident sync.** Incidents diagnosed by the *deterministic* engine aren't sent —
-   the control plane creates incidents only via `/diagnose`. Add `POST /v1/k8s/incidents`
-   (ingest) upstream, then report every detected incident (not just LLM ones).
-2. **Dashboard: group by cluster.** `apps/dashboard` renders one cluster today; add a fleet
-   overview (per-cluster health, MTTR, incident feed) reading the cluster-tagged data.
-3. **Approve-from-UI.** Approve a queued/PR'd fix from the dashboard → operator executes
+1. **Dashboard: group by cluster.** `apps/dashboard` renders one cluster today; add a fleet
+   overview (per-cluster health, MTTR, incident feed) reading the cluster-tagged data —
+   everything it needs is already persisted.
+2. **Approve-from-UI.** Approve a queued/PR'd fix from the dashboard → operator executes
    (close the loop the CLI opens). Needs a command channel (the control plane already has
    `WS /stream`).
-4. **Auth + billing.** Real login (Clerk), tenant isolation hardening, one paid plan (Stripe).
+3. **Auth + billing.** Real login (Clerk), tenant isolation hardening, one paid plan (Stripe).
 
-That sequence — offline-incident ingest → fleet dashboard → approve-from-UI → auth/billing —
-is the path from this uplink to a product teams pay for.
+That sequence — fleet dashboard → approve-from-UI → auth/billing — is the remaining path from
+this uplink to a product teams pay for.

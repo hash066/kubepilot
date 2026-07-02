@@ -57,7 +57,29 @@ class UplinkClient:
             "security_findings": int(snapshot.get("security_findings", 0)),
             "detail": {"open_incidents": int(open_incidents)},
         }
-        return self._post("/v1/k8s/snapshot", payload)
+        return self._post("/v1/k8s/snapshot", payload) is not None
+
+    def report_incident(self, incident: dict[str, Any], plan: dict[str, Any]) -> str | None:
+        """Register a detected + locally-diagnosed incident upstream. Returns its control-plane
+        id (used to report the remediation outcome), or ``None`` on any failure."""
+        ns = incident.get("namespace", "")
+        kind = incident.get("kind", "Pod")
+        name = incident.get("name", "")
+        payload = {
+            "cluster": self.cluster_id,
+            "namespace": ns, "kind": kind, "name": name,
+            "reason": incident.get("reason", "Unknown"),
+            "severity": incident.get("severity", "high"),
+            "status": incident.get("status", "detected"),
+            "summary": plan.get("summary", ""),
+            "root_cause": plan.get("root_cause", ""),
+            "confidence": float(plan.get("confidence", 0.0)),
+            "action": plan.get("action", "none"),
+            "target": f"{ns}/{kind}/{name}",
+            "risk": plan.get("risk", "low"),
+        }
+        data = self._post("/v1/k8s/incidents", payload)
+        return data.get("incident_id") if isinstance(data, dict) else None
 
     def report_remediation(self, incident_id: str, *, action: str, target: str,
                            ok: bool, detail: str = "") -> bool:
@@ -71,10 +93,11 @@ class UplinkClient:
             "status": _APPLIED if ok else _FAILED,
             "detail": detail,
         }
-        return self._post("/v1/k8s/remediate", payload)
+        return self._post("/v1/k8s/remediate", payload) is not None
 
     # -- transport ------------------------------------------------------------
-    def _post(self, path: str, payload: dict[str, Any]) -> bool:
+    def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """POST JSON; return the parsed response dict on success, ``None`` on any failure."""
         headers = {"Content-Type": "application/json", "X-Tenant-Id": self.tenant}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -83,10 +106,11 @@ class UplinkClient:
             method="POST", headers=headers,
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout):  # noqa: S310 (operator-set URL)
-                return True
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310
+                raw = resp.read().decode()
+            return json.loads(raw) if raw else {}
         except (urllib.error.URLError, OSError, ValueError):
-            return False  # telemetry is best-effort — never break the loop
+            return None  # telemetry is best-effort — never break the loop
 
 
 def from_config(cfg: Any) -> UplinkClient | None:
