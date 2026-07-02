@@ -246,8 +246,9 @@ Optionally, many clusters can report snapshots + remediations to a control plane
   export KUBEPILOT_LLM_KEY=...                                    # engages only when all three are set
   ```
 - **`ollama`** (air-gapped) — a local model; nothing leaves the machine. Needs the `[llm]` extra.
+- **`remote`** (keyless for users) — point `KUBEPILOT_CLOUD_URL` at a [proxy](proxy/) you host that holds the key; testers get AI with no key of their own. Great for giving out a hosted trial.
 
-All three need `pip install 'kubepilot[llm]'`. Logs are capped and stripped of JWTs, passwords, tokens, and IPs **before** anything is sent ([scrub.py](kubepilot/loganalysis/scrub.py)). See [SECURITY.md](SECURITY.md).
+The first three need `pip install 'kubepilot[llm]'`. Logs are capped and stripped of JWTs, passwords, tokens, and IPs **before** anything is sent ([scrub.py](kubepilot/loganalysis/scrub.py)). See [SECURITY.md](SECURITY.md).
 
 ---
 

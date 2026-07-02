@@ -108,5 +108,21 @@ generalizing yet.
 For other trainers (axolotl, a provider fine-tune API), reuse the same conversion: `input`
 → the runtime prompt, the three label fields → the target JSON.
 
+## Evaluate (the release gate)
+
+[`eval.py`](eval.py) scores **reason accuracy on the framework-holdout set** — the number that
+shows the model generalizes to a stack it never trained on — against a regex baseline it must
+beat. The model predictors reuse KubePilot's own providers, so the eval measures exactly what
+the CLI does at inference.
+
+```bash
+python -m dataset.eval --predictor baseline --file dataset/eval_sample.jsonl   # no deps, instant
+python -m dataset.eval --predictor openai --holdout go,redis                   # your Nebius model
+```
+
+It prints a per-framework table (holdout marked `*`), overall accuracy vs the baseline delta,
+and the top confusions — copy those numbers straight into your launch post. **Gate the release
+on this:** if the model can't beat the baseline on an unseen framework, it isn't done.
+
 > **Scope:** this is dev tooling for the hosted backend. It is **not** part of the
 > stdlib-only `kubepilot` CLI package and is excluded from the published wheel.
