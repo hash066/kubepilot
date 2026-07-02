@@ -66,6 +66,11 @@ class Config:
     # reports cluster snapshots (and LLM-path remediations) to the control plane so a
     # multi-cluster dashboard can aggregate them. Off by default — the core stays local.
     cluster_id: str = ""          # this cluster's fleet name, e.g. "prod-eu-1"
+    # Integrations (integration-first): expose Prometheus metrics + fire event webhooks so
+    # KubePilot shows up in the tools you already run. All off (0 / empty) by default.
+    metrics_port: int = 0         # >0 serves /metrics on the running loop
+    slack_webhook: str = ""       # Slack incoming-webhook URL (secret — env only)
+    webhook_url: str = ""         # generic event webhook URL (secret — env only)
 
     @classmethod
     def load(cls) -> "Config":
@@ -85,6 +90,7 @@ class Config:
                 cfg.llm_base_url = str(data.get("llm_base_url", cfg.llm_base_url))
                 cfg.llm_model = str(data.get("llm_model", cfg.llm_model))
                 cfg.cluster_id = str(data.get("cluster_id", cfg.cluster_id))
+                cfg.metrics_port = int(data.get("metrics_port", cfg.metrics_port))
             except Exception:
                 pass
         cfg.api_url = os.environ.get("KUBEPILOT_API_URL", cfg.api_url)
@@ -101,6 +107,13 @@ class Config:
         cfg.llm_model = os.environ.get("KUBEPILOT_LLM_MODEL", cfg.llm_model)
         cfg.llm_key = os.environ.get("KUBEPILOT_LLM_KEY", cfg.llm_key)  # secret — env only
         cfg.cluster_id = os.environ.get("KUBEPILOT_CLUSTER_ID", cfg.cluster_id)
+        if os.environ.get("KUBEPILOT_METRICS_PORT"):
+            try:
+                cfg.metrics_port = int(os.environ["KUBEPILOT_METRICS_PORT"])
+            except ValueError:
+                pass
+        cfg.slack_webhook = os.environ.get("KUBEPILOT_SLACK_WEBHOOK", cfg.slack_webhook)
+        cfg.webhook_url = os.environ.get("KUBEPILOT_WEBHOOK_URL", cfg.webhook_url)
         if os.environ.get("KUBEPILOT_USE_LLM"):
             cfg.use_llm = os.environ["KUBEPILOT_USE_LLM"].lower() in ("1", "true", "yes")
         # Having an API URL configured implies the LLM path is desired.
@@ -129,6 +142,17 @@ class Config:
         """Fleet telemetry uplink is live only when a control plane *and* a cluster id
         are both set — so the open-core install never phones home by default."""
         return bool(self.api_url and self.cluster_id)
+
+    def integrations(self) -> list[str]:
+        """Active integration surfaces, for display (empty = fully local)."""
+        active: list[str] = []
+        if self.metrics_port:
+            active.append(f"metrics::{self.metrics_port}")
+        if self.slack_webhook:
+            active.append("slack")
+        if self.webhook_url:
+            active.append("webhook")
+        return active
 
 
 def _redact(secret: str) -> str:

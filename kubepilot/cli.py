@@ -15,7 +15,10 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import __version__, audit, cluster, colors, config as cfgmod, gitops, rca, state, uplink
+from . import (
+    __version__, audit, cluster, colors, config as cfgmod, gitops, metrics, notify, rca,
+    state, uplink,
+)
 from .config import Config
 from .models import PR_OPENED, Incident, Plan
 from .policy import APPROVE, AUTO, RemediationPolicy
@@ -69,6 +72,11 @@ tenant_id = "default"
 # stays the default; AI engages only when all three are set (key via KUBEPILOT_LLM_KEY env).
 # llm_base_url = "https://api.studio.nebius.ai/v1"
 # llm_model = "Qwen/Qwen2.5-Coder-7B-Instruct"
+
+# Integrations (integration-first): show up in the tools you already run. The running loop
+# serves Prometheus metrics on metrics_port; events fire to Slack / a generic webhook (URLs
+# via KUBEPILOT_SLACK_WEBHOOK / KUBEPILOT_WEBHOOK_URL env — secrets, not stored here).
+# metrics_port = 9095
 """
 
 
@@ -83,12 +91,26 @@ class Ctx:
     registry: SkillRegistry = None  # type: ignore[assignment]
     policy: RemediationPolicy = None  # type: ignore[assignment]
     uplink: Any = None  # fleet telemetry client, or None (sim / not configured)
+    notifier: Any = None  # webhook notifier, or None (sim / not configured)
 
 
 def _report_snapshot(ctx: "Ctx", snap: Any, open_incidents: int) -> None:
     """Best-effort fleet snapshot report (no-op when the uplink is off / in --sim)."""
     if ctx.uplink is not None:
         ctx.uplink.report_snapshot(snap.to_dict(), open_incidents=open_incidents)
+
+
+def _update_metrics(ctx: "Ctx", snap: Any, open_incidents: int) -> None:
+    """Refresh the Prometheus gauges from the latest scan (no-op unless the server is up)."""
+    c = ctx.cfg.cluster_id or "local"
+    d = snap.to_dict()
+    metrics.set_gauge("kubepilot_cluster_health_score", d.get("health_score", 100.0), cluster=c)
+    metrics.set_gauge("kubepilot_pods_total", d.get("pods_total", 0), cluster=c)
+    metrics.set_gauge("kubepilot_pods_healthy", d.get("pods_healthy", 0), cluster=c)
+    metrics.set_gauge("kubepilot_open_incidents", open_incidents, cluster=c)
+    metrics.set_gauge("kubepilot_monthly_cost_usd", d.get("monthly_cost_usd", 0.0), cluster=c)
+    metrics.set_gauge("kubepilot_monthly_waste_usd", d.get("monthly_waste_usd", 0.0), cluster=c)
+    metrics.set_gauge("kubepilot_security_findings", d.get("security_findings", 0), cluster=c)
 
 
 def _emit_json(obj: Any) -> None:
@@ -285,6 +307,14 @@ def _remediate(ctx: Ctx, inc: Incident, plan: Plan, *, approved_by: str,
     if ctx.uplink is not None and plan.remote_incident_id:
         ctx.uplink.report_remediation(plan.remote_incident_id, action=plan.action,
                                       target=inc.target, ok=ok, detail=f"kubepilot:{approved_by}")
+    # Integrations: a discrete event worth a metric + a ping.
+    metrics.inc("kubepilot_remediations_total", outcome="applied" if ok else "failed",
+                cluster=ctx.cfg.cluster_id or "local")
+    if ctx.notifier is not None:
+        ctx.notifier.notify(
+            "remediation_applied" if ok else "remediation_failed",
+            f"{'✓ applied' if ok else '✗ FAILED'}: {plan.action} on {inc.target} ({inc.reason})",
+            incident=inc.id, risk=plan.risk, approved_by=approved_by)
     return ok
 
 
@@ -365,6 +395,12 @@ def _open_pr_for(ctx: Ctx, inc: Incident, plan: Plan) -> tuple[str, str]:
         audit.record("pull_request", incident=inc.id, reason=inc.reason, skill=plan.skill,
                      action=plan.action, risk=plan.risk,
                      url=detail if outcome == gitops.OPENED else "", mode=outcome)
+    if outcome == gitops.OPENED:
+        metrics.inc("kubepilot_prs_opened_total", cluster=ctx.cfg.cluster_id or "local")
+        if ctx.notifier is not None:
+            ctx.notifier.notify("pr_opened",
+                                f"opened PR: {plan.action} on {inc.target} ({inc.reason})",
+                                incident=inc.id, url=detail, risk=plan.risk)
     return outcome, detail
 
 
@@ -411,13 +447,19 @@ def _loop_pass(ctx: Ctx, auto: bool, use_pr: bool) -> dict[str, int]:
                 counts["awaiting"] += 1
         except Exception as exc:  # a single bad incident must not kill the daemon
             print(colors.red(f"      ✗ error handling {inc.id}: {exc}"))
-    _report_snapshot(ctx, snap, open_incidents=counts["awaiting"] + counts["pr"])
+    open_now = counts["awaiting"] + counts["pr"]
+    _report_snapshot(ctx, snap, open_incidents=open_now)
+    _update_metrics(ctx, snap, open_incidents=open_now)
     return counts
 
 
 def cmd_loop(ctx: Ctx, args: argparse.Namespace) -> int:
     use_pr = _use_pr(ctx, getattr(args, "pr", None))
     _install_sigterm()
+    # Serve Prometheus metrics for the life of the (persistent) loop — not one-shot / --sim.
+    if not ctx.sim and not args.once and ctx.cfg.metrics_port:
+        if metrics.start(ctx.cfg.metrics_port):
+            print(colors.dim(f"  metrics on :{ctx.cfg.metrics_port}/metrics"))
     header = colors.bold("🛰  KubePilot autonomous loop")
     mode = "auto-remediate low-risk" if args.auto else "preview (read-only)"
     if use_pr:
@@ -562,6 +604,7 @@ def cmd_config(ctx: Ctx, args: argparse.Namespace) -> int:
                     "llm_base_url": cfg.llm_base_url, "llm_model": cfg.llm_model,
                     "git_repo": cfg.git_repo, "pr_path": cfg.gitops_enabled(),
                     "cluster_id": cfg.cluster_id, "uplink": cfg.uplink_enabled(),
+                    "integrations": cfg.integrations(),
                     "skills_dir": str(cfgmod.skills_dir()), "home": str(cfgmod.home_dir())})
         return 0
     print(colors.bold("KubePilot configuration"))
@@ -582,6 +625,9 @@ def cmd_config(ctx: Ctx, args: argparse.Namespace) -> int:
     print(f"  cluster-id  {cfg.cluster_id or colors.dim('(unset — fleet uplink off)')}")
     print(f"  uplink      {colors.green('on') if cfg.uplink_enabled() else colors.dim('off')}  "
           f"{colors.dim('(reports snapshots to the control plane)')}")
+    ints = cfg.integrations()
+    print(f"  integrate   {colors.green(', '.join(ints)) if ints else colors.dim('none (fully local)')}  "
+          f"{colors.dim('(Prometheus /metrics · Slack/webhook events)')}")
     print(f"  skills_dir  {cfgmod.skills_dir()}")
     print(f"  home        {cfgmod.home_dir()}")
     return 0
@@ -865,8 +911,9 @@ def main(argv: list[str] | None = None) -> int:
         registry=SkillRegistry.load(),
         policy=RemediationPolicy.load(),
     )
-    # Fleet uplink: only outside --sim, and only when a control plane + cluster_id are set.
+    # Integrations: only outside --sim (a demo must not phone home or fire webhooks).
     ctx.uplink = None if ctx.sim else uplink.from_config(ctx.cfg)
+    ctx.notifier = None if ctx.sim else notify.from_config(ctx.cfg)
     if ctx.json_out:
         colors.set_enabled(False)
 

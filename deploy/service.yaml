@@ -1,0 +1,21 @@
+# Exposes the operator's Prometheus /metrics for scraping. The annotations here are what
+# a Prometheus with kubernetes_sd_configs (annotation-based discovery) looks for; if you
+# run the Prometheus Operator, add a ServiceMonitor selecting app.kubernetes.io/name: kubepilot.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kubepilot-metrics
+  namespace: kubepilot-system
+  labels:
+    app.kubernetes.io/name: kubepilot
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9095"
+    prometheus.io/path: /metrics
+spec:
+  selector:
+    app.kubernetes.io/name: kubepilot
+  ports:
+    - name: metrics
+      port: 9095
+      targetPort: metrics

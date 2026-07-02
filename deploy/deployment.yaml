@@ -16,6 +16,10 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: kubepilot
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9095"
+        prometheus.io/path: /metrics
     spec:
       serviceAccountName: kubepilot
       securityContext:
@@ -30,9 +34,12 @@ spec:
           # Continuous loop: auto-apply low-risk, PR/queue the rest. Use --no-pr to force
           # the queue, or drop --auto for read-only preview.
           args: ["loop", "--auto", "--interval", "30"]
+          ports:
+            - name: metrics
+              containerPort: 9095
           envFrom:
             - secretRef:
-                name: kubepilot-secrets   # supplies GITHUB_TOKEN for the PR path
+                name: kubepilot-secrets   # GITHUB_TOKEN (PR path) + optional webhook URLs
                 optional: true
           securityContext:
             allowPrivilegeEscalation: false
