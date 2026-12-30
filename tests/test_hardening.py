@@ -125,6 +125,20 @@ def test_undo_names_the_revision_that_was_live(monkeypatch):
     assert actions.safe_kubectl_argv(result.undo[0])
 
 
+def test_rolling_back_to_a_broken_state_counts_once(monkeypatch, capsys):
+    monkeypatch.setattr(cluster, "current_context", lambda: "test")
+    _fake_cluster(monkeypatch, pods=[_oom_pod()])
+    live = {**STABLE, "metadata": {"generation": 1, "annotations": {cluster.REVISION: "4"}}}
+    _live(monkeypatch, live=live)
+    cli.main(["run"])
+    [rec] = state.all_incidents()
+    monkeypatch.setattr(cluster, "run_kubectl",
+                        lambda argv, **kw: ("status" not in argv, "back to out of memory"))
+    assert cli.main(["rollback", rec["id"], "--yes"]) == 0
+    assert "not healthy in that state" in capsys.readouterr().out
+    assert cli.main(["rollback", rec["id"], "--yes"]) == 1
+
+
 @pytest.mark.parametrize("spec,outcome", [
     ({"minReplicas": 5}, remediator.FAILED), ({"maxReplicas": 3}, remediator.SATISFIED),
     ({"maxReplicas": 9}, remediator.APPLIED)])

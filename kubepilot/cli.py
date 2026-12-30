@@ -804,13 +804,19 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
     ok = result.ok
     for line in result.log:
         print(f"      {line}")
-    if ok:  # one change, one rollback: a second one would undo something else
+    changed = ok or bool(result.undo)
+    if changed:  # one change, one rollback: a second one would undo something else
         state.set_status(rec["id"], "open", undo=[])
     audit.record("rollback", incident=rec["id"], reason=rec.get("reason"), skill=plan.skill,
-                 action=plan.action, approved_by="human", result="ok" if ok else "failed",
+                 action=plan.action, approved_by="human", result="ok" if ok else "unhealthy" if changed else "failed",
                  commands=undo)
-    print(colors.green("  ✓ rolled back.") if ok else colors.red("  ✗ rollback failed."))
-    return 0 if ok else 1
+    if ok:
+        print(colors.green("  ✓ rolled back."))
+    elif changed:  # normal when the fix is what made it healthy
+        print(colors.yellow("  ✓ rolled back, and the workload is not healthy in that state."))
+    else:
+        print(colors.red("  ✗ rollback failed."))
+    return 0 if changed else 1
 
 
 def cmd_init(ctx: Ctx, args: argparse.Namespace) -> int:
