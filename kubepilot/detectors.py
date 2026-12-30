@@ -35,6 +35,8 @@ SEVERITY = {
 HIGH_RESTART_THRESHOLD = 5
 # Five restarts over a year is not an incident: the last one has to be recent.
 RECENT_RESTART_SECONDS = 3600
+# A container that crashed this recently, and not for the first time, is still looping.
+CRASH_WINDOW_SECONDS = 60
 # A pod gets this long to become ready before an unready probe counts as a fault.
 PROBE_GRACE_SECONDS = 120
 
@@ -119,6 +121,21 @@ def _mk(pod: dict[str, Any], reason: str, message: str = "",
     }
 
 
+def _crash_looping(cs: dict[str, Any], spec: dict[str, Any], now: datetime) -> bool:
+    """A crash loop caught between two `CrashLoopBackOff` reports.
+
+    The kubelet can leave the container shown as `terminated` for much of the back-off, and
+    each restart is briefly `running`. Going by the waiting reason alone misses those."""
+    if spec.get("restartPolicy", "Always") != "Always" or (cs.get("restartCount") or 0) < 2:
+        return False
+    state = cs.get("state") or {}
+    if state.get("terminated"):
+        return True
+    last = (cs.get("lastState") or {}).get("terminated") or {}
+    age = _age_seconds(last.get("finishedAt"), now)
+    return bool(state.get("running")) and age is not None and age <= CRASH_WINDOW_SECONDS
+
+
 def scan_pod(pod: dict[str, Any], now: datetime | None = None) -> list[dict[str, Any]]:
     """Return incident-context dicts for everything wrong with this pod."""
     now = now or datetime.now(timezone.utc)
@@ -158,7 +175,7 @@ def scan_pod(pod: dict[str, Any], now: datetime | None = None) -> list[dict[str,
             detail = ((cs.get("state") or {}).get("waiting") or {}).get("message") or ""
             add(waiting, f"Missing config/secret for {name}" + (f": {detail}" if detail else ""),
                 name)
-        elif waiting == "CrashLoopBackOff":
+        elif waiting == "CrashLoopBackOff" or _crash_looping(cs, spec, now):
             add("CrashLoopBackOff", f"Container {name} is crash-looping", name)
         elif restarts >= HIGH_RESTART_THRESHOLD:
             age = _age_seconds(last.get("finishedAt"), now)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -484,6 +485,19 @@ def test_probe_failure_and_node_pressure():
         {"type": "MemoryPressure", "status": "False"}]}}
     [found] = detectors.scan_node(node)
     assert found["reason"] == "NodePressure" and found["message"] == "DiskPressure: full"
+
+
+@pytest.mark.parametrize("state,restarts,found", [
+    ({"terminated": {"reason": "Error", "exitCode": 1}}, 3, ["CrashLoopBackOff"]),
+    ({"running": {"startedAt": "2026-01-01T00:00:29Z"}}, 3, ["CrashLoopBackOff"]),
+    ({"terminated": {"reason": "Error", "exitCode": 1}}, 1, []),  # one crash is not a loop
+])
+def test_crash_loop_is_seen_between_back_offs(state, restarts, found):
+    status = {"name": "app", "ready": False, "restartCount": restarts, "state": state,
+              "lastState": {"terminated": {"finishedAt": "2026-01-01T00:00:28Z", "exitCode": 1}}}
+    pod = _pod("api", containers=[_limits("app", "1Gi")], statuses=[status])
+    now = datetime(2026, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
+    assert [i["reason"] for i in detectors.scan_pod(pod, now)] == found
 
 
 def test_old_restarts_are_not_an_incident():
