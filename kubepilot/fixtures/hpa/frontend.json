@@ -1,11 +1,26 @@
 {
-  "metadata": { "name": "frontend", "namespace": "web" },
+  "metadata": {
+    "name": "frontend",
+    "namespace": "web"
+  },
   "spec": {
-    "scaleTargetRef": { "kind": "Deployment", "name": "frontend" },
+    "scaleTargetRef": {
+      "kind": "Deployment",
+      "name": "frontend"
+    },
     "minReplicas": 2,
     "maxReplicas": 10,
     "metrics": [
-      { "type": "Resource", "resource": { "name": "cpu", "target": { "type": "Utilization", "averageUtilization": 70 } } }
+      {
+        "type": "Resource",
+        "resource": {
+          "name": "cpu",
+          "target": {
+            "type": "Utilization",
+            "averageUtilization": 70
+          }
+        }
+      }
     ]
   },
   "status": {
@@ -16,7 +31,7 @@
         "type": "ScalingActive",
         "status": "False",
         "reason": "FailedGetResourceMetric",
-        "message": "failed to get cpu utilization: missing request for cpu on container frontend"
+        "message": "the HPA was unable to compute the replica count: failed to get cpu utilization: missing request for cpu in container frontend of Pod frontend-6d5f7c9b8-abcde"
       }
     ]
   }

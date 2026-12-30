@@ -1,23 +1,50 @@
-# Intentionally-broken workloads for an end-to-end demo / smoke test.
+# Intentionally broken workloads, plus healthy bystanders that must not be touched.
 #   kubectl apply -f deploy/examples/broken-workloads.yaml
-# Each trips a specific detector so you can watch the hybrid model route by risk:
-#   web-nolimits      → MissingLimits     (low)    → auto-applies (set_resources)
-#   legacy-privileged → PrivilegedPod     (high)   → PR (drop-privileges) or queue
-#   bad-hpa           → HPAMisconfigured  (medium) → PR (fix-hpa) or queue
-#   crasher           → CrashLoopBackOff  (crit)   → queue (rollout_undo is imperative)
-#   bad-image         → ImagePullBackOff  (high)   → queue
+#
+#   oom-app            OOMKilled, needs ~80Mi and has 64Mi     → fixed automatically
+#   web-nolimits       no memory limit, no usage data          → waits for a human
+#   legacy-privileged  privileged container                    → waits (or opens a PR)
+#   crasher            crash loop on its first revision        → waits, nothing to roll back to
+#   missing-config     references a Secret that does not exist → waits
+#   too-big            asks for more memory than any node has  → waits
+#   bad-hpa            autoscaler that cannot read metrics     → waits
+#
+#   shop / shop-db     a Deployment and a StatefulSet with confusable names
+#   with-sidecar       a 2Gi app next to a sidecar without a limit
+#
 # Clean up:  kubectl delete namespace kubepilot-demo
 apiVersion: v1
 kind: Namespace
 metadata:
   name: kubepilot-demo
 ---
-# MissingLimits → low risk → KubePilot auto-applies sane requests/limits and self-heals.
 apiVersion: apps/v1
 kind: Deployment
-metadata:
-  name: web-nolimits
-  namespace: kubepilot-demo
+metadata: { name: oom-app, namespace: kubepilot-demo }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: oom-app } }
+  template:
+    metadata: { labels: { app: oom-app } }
+    spec:
+      containers:
+        - name: app
+          image: python:3.11-slim
+          command:
+            - python
+            - -c
+            - |
+              import time
+              data = bytearray(b"x") * (70 * 2**20)
+              print("started", flush=True)
+              time.sleep(10**6)
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web-nolimits, namespace: kubepilot-demo }
 spec:
   replicas: 1
   selector: { matchLabels: { app: web-nolimits } }
@@ -25,16 +52,11 @@ spec:
     metadata: { labels: { app: web-nolimits } }
     spec:
       containers:
-        - name: web
-          image: nginx:1.27-alpine
-          # no resources block on purpose → MissingLimits
+        - { name: web, image: "nginx:1.27-alpine" }
 ---
-# PrivilegedPod → high risk → declarative patch → opens a PR (or queues without a token).
 apiVersion: apps/v1
 kind: Deployment
-metadata:
-  name: legacy-privileged
-  namespace: kubepilot-demo
+metadata: { name: legacy-privileged, namespace: kubepilot-demo }
 spec:
   replicas: 1
   selector: { matchLabels: { app: legacy-privileged } }
@@ -44,56 +66,12 @@ spec:
       containers:
         - name: app
           image: nginx:1.27-alpine
-          securityContext:
-            privileged: true        # ← the smell
-          resources:                # limits set so this flags ONLY PrivilegedPod
-            requests: { cpu: 10m, memory: 32Mi }
-            limits:   { cpu: 50m, memory: 64Mi }
+          securityContext: { privileged: true }
+          resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 64Mi } }
 ---
-# A healthy target for the misconfigured HPA below.
 apiVersion: apps/v1
 kind: Deployment
-metadata:
-  name: hpa-target
-  namespace: kubepilot-demo
-spec:
-  replicas: 1
-  selector: { matchLabels: { app: hpa-target } }
-  template:
-    metadata: { labels: { app: hpa-target } }
-    spec:
-      containers:
-        - name: app
-          image: nginx:1.27-alpine
-          resources:
-            requests: { cpu: 10m, memory: 32Mi }
-            limits:   { cpu: 50m, memory: 64Mi }
----
-# HPAMisconfigured → medium risk → declarative patch → opens a PR (or queues).
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-metadata:
-  name: bad-hpa
-  namespace: kubepilot-demo
-spec:
-  scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
-    name: hpa-target
-  minReplicas: 5
-  maxReplicas: 2              # ← min > max: the autoscaler can never act
-  metrics:
-    - type: Resource
-      resource:
-        name: cpu
-        target: { type: Utilization, averageUtilization: 60 }
----
-# CrashLoopBackOff → critical → rollout_undo is imperative → queued for a human.
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: crasher
-  namespace: kubepilot-demo
+metadata: { name: crasher, namespace: kubepilot-demo }
 spec:
   replicas: 1
   selector: { matchLabels: { app: crasher } }
@@ -103,26 +81,92 @@ spec:
       containers:
         - name: app
           image: busybox:1.36
-          command: ["sh", "-c", "echo booting; sleep 2; echo crashing; exit 1"]
-          resources:
-            requests: { cpu: 10m, memory: 16Mi }
-            limits:   { cpu: 50m, memory: 32Mi }
+          command: ["sh", "-c", "echo booting; sleep 1; echo crashing; exit 1"]
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } }
 ---
-# ImagePullBackOff → high → queued (no safe automatic fix without a known-good image).
 apiVersion: apps/v1
 kind: Deployment
-metadata:
-  name: bad-image
-  namespace: kubepilot-demo
+metadata: { name: missing-config, namespace: kubepilot-demo }
 spec:
   replicas: 1
-  selector: { matchLabels: { app: bad-image } }
+  selector: { matchLabels: { app: missing-config } }
   template:
-    metadata: { labels: { app: bad-image } }
+    metadata: { labels: { app: missing-config } }
     spec:
       containers:
         - name: app
-          image: nginx:this-tag-does-not-exist-9999
-          resources:
-            requests: { cpu: 10m, memory: 16Mi }
-            limits:   { cpu: 50m, memory: 32Mi }
+          image: busybox:1.36
+          command: ["sleep", "1000000"]
+          envFrom: [{ secretRef: { name: does-not-exist } }]
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: too-big, namespace: kubepilot-demo }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: too-big } }
+  template:
+    metadata: { labels: { app: too-big } }
+    spec:
+      containers:
+        - name: app
+          image: busybox:1.36
+          command: ["sleep", "1000000"]
+          resources: { requests: { memory: 4Ti }, limits: { memory: 4Ti } }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: bad-hpa, namespace: kubepilot-demo }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: shop }
+  minReplicas: 1
+  maxReplicas: 3
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 60 } }
+---
+# ── healthy bystanders ───────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop, namespace: kubepilot-demo }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: shop } }
+  template:
+    metadata: { labels: { app: shop } }
+    spec:
+      containers:
+        - name: web
+          image: busybox:1.36
+          command: ["sleep", "1000000"]
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 1Gi } }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: shop-db, namespace: kubepilot-demo }
+spec:
+  serviceName: shop-db
+  replicas: 1
+  selector: { matchLabels: { app: shop-db } }
+  template:
+    metadata: { labels: { app: shop-db } }
+    spec:
+      containers:
+        - { name: db, image: "busybox:1.36", command: ["sleep", "1000000"] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: with-sidecar, namespace: kubepilot-demo }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: with-sidecar } }
+  template:
+    metadata: { labels: { app: with-sidecar } }
+    spec:
+      containers:
+        - { name: sidecar, image: "busybox:1.36", command: ["sleep", "1000000"] }
+        - name: app
+          image: busybox:1.36
+          command: ["sleep", "1000000"]
+          resources: { requests: { cpu: 10m, memory: 64Mi }, limits: { memory: 2Gi } }

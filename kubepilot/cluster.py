@@ -10,14 +10,22 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 from . import detectors
+from .actions import parse_memory
 from .models import Incident, Snapshot
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "pods"
 FIXTURES_HPA = Path(__file__).resolve().parent / "fixtures" / "hpa"
+FIXTURE_CONTEXT = Path(__file__).resolve().parent / "fixtures" / "context.json"
+
+_REVISION = "deployment.kubernetes.io/revision"
+_OPT_OUT = "kubepilot.dev/auto"
+# Reasons whose fix is "go back one revision", so we need to know that one exists.
+_ROLLBACK_REASONS = {"CrashLoopBackOff", "ImagePullBackOff", "StuckRollout"}
 
 # Rough public-cloud on-demand pricing for cost estimates (clearly heuristic).
 COST_PER_CPU_MONTH = 24.0
@@ -25,6 +33,9 @@ COST_PER_GB_MONTH = 3.2
 
 _CPU_RE = re.compile(r"^(\d+)(m)?$")
 _MEM_RE = re.compile(r"^(\d+)\s*(Mi|Gi|Ki|M|G|K)?$", re.IGNORECASE)
+
+
+_WARNED: set[str] = set()
 
 
 class ClusterError(RuntimeError):
@@ -83,10 +94,49 @@ def load_pods(sim: bool, namespace: str | None = None, context: str | None = Non
     return _kubectl_json(["get", "pods"], namespace, context).get("items", []) or []
 
 
-def load_deployments(sim: bool, namespace: str | None = None, context: str | None = None) -> list[dict]:
+def _optional(args: list[str], namespace: str | None, context: str | None) -> list[dict]:
+    """List a resource that enriches a scan but must not break it (RBAC, missing API)."""
+    try:
+        return _kubectl_json(args, namespace, context).get("items", []) or []
+    except ClusterError as exc:
+        # Say so once: a check that silently did not run looks like a clean bill of health.
+        if args[-1] not in _WARNED:
+            _WARNED.add(args[-1])
+            reason = (str(exc).splitlines() or ["unavailable"])[-1]
+            what = ("no metrics-server, so usage-based fixes will wait for a human"
+                    if "metrics" in args[-1]
+                    else f"could not read {args[-1]}, related checks are skipped ({reason})")
+            print(f"note: {what}", file=sys.stderr)
+        return []
+
+
+def load_workloads(sim: bool, namespace: str | None = None, context: str | None = None) -> list[dict]:
     if sim:
-        return []  # fixtures are pod-level; live mode surfaces stuck rollouts
-    return _kubectl_json(["get", "deployments"], namespace, context).get("items", []) or []
+        return []  # fixtures are pod-level
+    return _optional(["get", "deployments,statefulsets,daemonsets"], namespace, context)
+
+
+def load_nodes(sim: bool, context: str | None = None) -> list[dict]:
+    return [] if sim else _optional(["get", "nodes"], None, context)
+
+
+def load_replicasets(sim: bool, namespace: str | None = None, context: str | None = None) -> list[dict]:
+    if sim:
+        return json.loads(FIXTURE_CONTEXT.read_text(encoding="utf-8"))["replicasets"]
+    return _optional(["get", "replicasets"], namespace, context)
+
+
+def load_pod_metrics(sim: bool, namespace: str | None = None, context: str | None = None) -> list[dict]:
+    """Current per-container usage from metrics-server, or [] when it is not installed."""
+    if sim:
+        return json.loads(FIXTURE_CONTEXT.read_text(encoding="utf-8"))["pod_metrics"]
+    return _optional(["get", "pods.metrics.k8s.io"], namespace, context)
+
+
+def current_context() -> str:
+    """The kubeconfig context commands would run against ("" if there is none)."""
+    ok, out = run_kubectl(["kubectl", "config", "current-context"], timeout=10)
+    return out.strip() if ok else ""
 
 
 def load_hpas(sim: bool, namespace: str | None = None, context: str | None = None) -> list[dict]:
@@ -98,7 +148,7 @@ def load_hpas(sim: bool, namespace: str | None = None, context: str | None = Non
             except ValueError:
                 continue
         return hpas
-    return _kubectl_json(["get", "hpa"], namespace, context).get("items", []) or []
+    return _optional(["get", "hpa"], namespace, context)
 
 
 def _pod_cost(pod: dict) -> float:
@@ -116,7 +166,7 @@ def scan(
 ) -> tuple[list[Incident], Snapshot]:
     """Detect every incident across the cluster and compute a health snapshot."""
     pods = load_pods(sim, namespace, context)
-    deployments = load_deployments(sim, namespace, context)
+    workloads = load_workloads(sim, namespace, context)
     hpas = load_hpas(sim, namespace, context)
 
     incidents: list[Incident] = []
@@ -142,13 +192,26 @@ def scan(
         if acute:
             unhealthy_pods += 1
 
-    for dep in deployments:
-        for ctx in detectors.scan_deployment_rollout(dep):
-            incidents.append(Incident.from_context(ctx))
+    for dep in workloads:
+        if dep.get("kind") == "Deployment":
+            for ctx in detectors.scan_deployment_rollout(dep):
+                incidents.append(Incident.from_context(ctx))
 
     for hpa in hpas:
         for ctx in detectors.scan_hpa(hpa):
             incidents.append(Incident.from_context(ctx))
+
+    if not namespace:
+        for node in load_nodes(sim, context):
+            for ctx in detectors.scan_node(node):
+                incidents.append(Incident.from_context(ctx))
+
+    incidents = _dedupe(incidents)
+    _annotate(incidents, workloads)
+    if any(i.reason in _ROLLBACK_REASONS and i.owner_kind == "Deployment" for i in incidents):
+        _attach_revisions(incidents, load_replicasets(sim, namespace, context))
+    if any(i.reason in ("MissingLimits", "HPAMisconfigured") for i in incidents):
+        _attach_usage(incidents, pods, load_pod_metrics(sim, namespace, context))
 
     snap = Snapshot(
         pods_total=len(pods),
@@ -158,6 +221,86 @@ def scan(
         security_findings=security_findings,
     )
     return incidents, snap
+
+
+def _dedupe(incidents: list[Incident]) -> list[Incident]:
+    """Fold the replicas of one workload showing the same fault into one incident."""
+    out: dict[str, Incident] = {}
+    for inc in incidents:
+        if inc.id in out:
+            out[inc.id].affected += 1
+        else:
+            out[inc.id] = inc
+    return list(out.values())
+
+
+def _annotate(incidents: list[Incident], workloads: list[dict]) -> None:
+    """Record who owns each workload's desired state: GitOps, or a hands-off annotation."""
+    index = {(w.get("kind"), w["metadata"].get("namespace"), w["metadata"]["name"]): w["metadata"]
+             for w in workloads if (w.get("metadata") or {}).get("name")}
+    containers = {(w.get("kind"), w["metadata"].get("namespace"), w["metadata"]["name"]):
+                  w.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+                  for w in workloads if (w.get("metadata") or {}).get("name")}
+    for inc in incidents:
+        meta = index.get((inc.owner_kind, inc.namespace, inc.workload))
+        if meta is None:
+            continue
+        if inc.kind == "HorizontalPodAutoscaler":
+            key = (inc.owner_kind, inc.namespace, inc.workload)
+            inc.spec_excerpt = {"containers": [
+                {"name": c.get("name"), "resources": c.get("resources", {})}
+                for c in containers[key]]}
+        labels, notes = meta.get("labels") or {}, meta.get("annotations") or {}
+        inc.opted_out = str(notes.get(_OPT_OUT, "")).lower() == "false"
+        if "argocd.argoproj.io/tracking-id" in notes or "argocd.argoproj.io/instance" in labels:
+            inc.managed_by = "argocd"
+        elif any("toolkit.fluxcd.io/" in key for key in labels):
+            inc.managed_by = "flux"
+
+
+def _attach_revisions(incidents: list[Incident], replicasets: list[dict]) -> None:
+    """Find the exact revision a rollback restores.
+
+    A bare `rollout undo` *toggles*: run it twice and the broken revision is back. Naming
+    the revision makes a repeat fail instead."""
+    history: dict[tuple[str, str], list[int]] = {}
+    for rs in replicasets:
+        meta = rs.get("metadata", {}) or {}
+        owner = next((r for r in meta.get("ownerReferences") or [] if r.get("controller")), {})
+        rev = str((meta.get("annotations") or {}).get(_REVISION, ""))
+        if owner.get("kind") == "Deployment" and rev.isdigit():
+            history.setdefault((meta.get("namespace", ""), owner["name"]), []).append(int(rev))
+    for inc in incidents:
+        if inc.reason in _ROLLBACK_REASONS and inc.owner_kind == "Deployment":
+            revisions = sorted(history.get((inc.namespace, inc.workload), []))
+            inc.previous_revision = revisions[-2] if len(revisions) > 1 else None
+
+
+def _attach_usage(incidents: list[Incident], pods: list[dict], metrics: list[dict]) -> None:
+    """Attach the highest current usage of the container across the workload's pods."""
+    owners = {(p["metadata"].get("namespace"), p["metadata"].get("name")): detectors.pod_owner(p)
+              for p in pods}
+    peak: dict[tuple, dict[str, int]] = {}
+    for m in metrics:
+        meta = m.get("metadata", {}) or {}
+        owner = owners.get((meta.get("namespace"), meta.get("name")))
+        for c in m.get("containers", []) or []:
+            usage = c.get("usage") or {}
+            now = {"cpu_m": _cpu_millis(usage.get("cpu")),
+                   "memory_bytes": parse_memory(usage.get("memory")) or 0}
+            key = (meta.get("namespace"), owner, c.get("name"))
+            old = peak.get(key, now)
+            peak[key] = {k: max(v, old[k]) for k, v in now.items()}
+    for inc in incidents:
+        inc.usage = peak.get((inc.namespace, (inc.owner_kind, inc.workload), inc.container), {})
+
+
+def _cpu_millis(v: Any) -> int:
+    """metrics-server reports cpu in n(ano)/u(micro)/m(illi)cores or whole cores."""
+    m = re.fullmatch(r"(\d+)([num]?)", str(v or "0"))
+    if not m:
+        return 0
+    return -(-int(m.group(1)) * 1000 // {"n": 10**9, "u": 10**6, "m": 1000, "": 1}[m.group(2)])
 
 
 def run_kubectl(argv: list[str], context: str | None = None, timeout: int = 60) -> tuple[bool, str]:
@@ -188,7 +331,7 @@ def get_resource(
     """Fetch one live resource as a typed object (``kubectl get -o json``).
 
     Returns ``None`` if it cannot be read — the caller treats that as "cannot
-    confirm state" and stays conservative (e.g. the reconcile guard defers).
+    confirm state" and does not mutate it.
     """
     try:
         return _kubectl_json(["get", kind, name], namespace, context)

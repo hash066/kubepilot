@@ -18,6 +18,9 @@ except ModuleNotFoundError as exc:  # pragma: no cover - exercised via the insta
     ) from exc
 
 
+from ..models import clean_text
+
+
 class LogDiagnosis(BaseModel):
     """A model's structured verdict on an opaque application crash."""
 
@@ -31,4 +34,6 @@ class LogDiagnosis(BaseModel):
     )
 
     def to_dict(self) -> dict:
-        return self.model_dump()
+        # The model read untrusted logs and its answer is printed to a terminal.
+        return {k: clean_text(v) if isinstance(v, str) else v
+                for k, v in self.model_dump().items()}

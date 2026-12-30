@@ -5,16 +5,16 @@ reasons: [ProbeFailure]
 severity: medium
 risk: medium
 auto: false
-summary: "Correct the probe path, port, or timing so a healthy container is not marked unready or killed."
-action: tune-probes
+summary: "Show why the probe fails. The right path, port or timing is specific to the app."
+action: inspect-probe
 commands:
-  - kubectl -n {namespace} patch deployment/{workload} --type=json -p='[{"op":"replace","path":"/spec/template/spec/containers/0/readinessProbe","value":{"httpGet":{"path":"/healthz","port":8080},"initialDelaySeconds":10,"periodSeconds":10,"timeoutSeconds":3,"failureThreshold":3}}]'
-  - kubectl -n {namespace} rollout restart deployment/{workload}
+  - kubectl -n {namespace} describe pod {pod}
+  - kubectl -n {namespace} logs {pod} -c {container} --tail=50
 verify:
-  - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
-  - kubectl -n {namespace} get pods -l app={workload}
+  - kubectl -n {namespace} rollout status {resource} --timeout=120s
+  - kubectl -n {namespace} get {resource}
 rollback:
-  - kubectl -n {namespace} rollout undo deployment/{workload}
+  - kubectl -n {namespace} rollout undo {resource}
 references:
   - https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/
   - https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#container-probes
@@ -32,7 +32,7 @@ The probe is misconfigured rather than the app being broken: a wrong `path` (end
 - Check whether failures happen only at startup (use a `startupProbe`) versus steady-state (timing or endpoint problem).
 
 ## Remediation
-KubePilot classifies this as MEDIUM risk and requires approval, since loosening a liveness probe can mask a genuinely hung process. Point the probe at the correct path/port and relax timing to match real behaviour: add a `startupProbe` for slow boots, give adequate `initialDelaySeconds`, and set `failureThreshold`/`timeoutSeconds` with margin. Roll the change and confirm pods reach Ready and stay there.
+KubePilot shows the events and logs and changes nothing: the right path, port and timing are specific to the app, and loosening a liveness probe can hide a process that is really hung. Point the probe at the correct path and port, add a `startupProbe` for slow boots, and give `failureThreshold` and `timeoutSeconds` some margin.
 
 ## Prevention
 Keep a dedicated lightweight `/healthz` (liveness) and `/ready` (readiness) endpoint, use `startupProbe` for slow-starting apps so liveness doesn't fire early, and load-test probe latency so thresholds reflect P99 response time, not the happy path.

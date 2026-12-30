@@ -5,17 +5,21 @@ build-backend = "hatchling.build"
 [project]
 name = "kubepilot"
 version = "0.1.0"
-description = "An AI Kubernetes SRE in your terminal — engineers approve, KubePilot runs the loop."
+description = "Kubernetes remediation that applies small, bounded fixes by itself and asks a human about the rest."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "Apache-2.0" }
-authors = [{ name = "DevForge" }]
-keywords = ["kubernetes", "sre", "ai", "incident", "remediation", "cli", "devops", "openai"]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "hash066" }]
+keywords = ["kubernetes", "sre", "ai", "incident", "remediation", "cli", "devops", "gitops"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: System Administrators",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: System :: Systems Administration",
 ]
 # Zero required third-party dependencies — the deterministic core runs on the
@@ -33,6 +37,8 @@ kubepilot = "kubepilot.cli:main"
 [project.urls]
 Homepage = "https://github.com/hash066/kubepilot"
 Documentation = "https://github.com/hash066/kubepilot/blob/master/README.md"
+Issues = "https://github.com/hash066/kubepilot/issues"
+Changelog = "https://github.com/hash066/kubepilot/blob/master/CHANGELOG.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["kubepilot"]
@@ -45,6 +51,10 @@ line-length = 100
 target-version = "py311"
 # Colab single-cell script — contains IPython magics (%%capture, !pip), not importable Python.
 extend-exclude = ["dataset/train_colab.py"]
+
+[tool.ruff.lint]
+# Pinned on purpose: ruff's default rule set grows between releases and would break CI.
+select = ["E4", "E7", "E9", "F"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

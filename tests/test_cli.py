@@ -12,7 +12,7 @@ def test_status_sim(capsys):
 def test_scan_then_incidents(capsys):
     assert main(["scan", "--sim"]) == 0
     assert "Detected" in capsys.readouterr().out
-    assert main(["incidents"]) == 0
+    assert main(["incidents", "--sim"]) == 0
     assert state.all_incidents(), "scan should persist incidents to state"
 
 

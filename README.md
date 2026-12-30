@@ -1,286 +1,193 @@
 # KubePilot
 
 [![CI](https://github.com/hash066/kubepilot/actions/workflows/ci.yml/badge.svg)](https://github.com/hash066/kubepilot/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/kubepilot)](https://pypi.org/project/kubepilot/)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/hash066/kubepilot/blob/master/LICENSE)
 
-> **Remediation playbooks you can version-control, test, and ship like application code.**
+**Kubernetes remediation that can only do five things.**
 
-A CLI-first Kubernetes SRE loop that runs autonomously in your terminal: detect incidents, diagnose the root cause, compile the fix into a **structured, bounded kubectl action** (never a shell string), apply it automatically if it's low-risk — or queue it for your approval if it isn't. The deterministic engine resolves ~90% of incidents with **zero tokens**; a tier-two model is consulted only for opaque application crashes, and only after the logs are scrubbed of secrets.
+KubePilot finds broken workloads, matches each fault to a playbook, and turns the playbook into one small, validated `kubectl` action. Low-risk actions are applied automatically. Everything else waits for a person, with the reason. No model is involved unless you configure one, and a model never gets to approve its own idea.
 
-```console
-$ kubepilot run --sim
-🛰  KubePilot autonomous loop  ·  auto-remediate low-risk
-[scan]  8 incidents across 6 namespaces
+![KubePilot run against the bundled simulated cluster](https://raw.githubusercontent.com/hash066/kubepilot/master/docs/demo.svg)
 
-  ● [low]  data/analytics-worker  MissingLimits   → set-default-limits   (low risk)
-      ↳ auto-remediating (low risk, policy-approved)…
-      $ kubectl -n data set resources deployment/analytics-worker --requests=cpu=100m,memory=128Mi --limits=cpu=500m,memory=512Mi
-      ✓ healed
-  ● [high] shop/cart-api          OOMKilled       → bump-memory-limit    (low risk)
-      ↳ auto-remediating (low risk, policy-approved)…  ✓ healed
-  ● [critical] shop/payments-api  CrashLoopBackOff → rollback-to-last-good (medium risk)
-      ⏸ awaiting human approval — needs approval
+## Try it in a minute
 
-  2 auto-healed · 4 awaiting approval
-```
-
-No cluster? `kubepilot demo` runs the full loop against bundled broken-workload fixtures — no creds, no API key, no model.
-
----
-
-## Why KubePilot
-
-Every other tool treats remediation as an add-on to an observability platform or SaaS dashboard. KubePilot treats it as **code you own**:
-
-| | K8sGPT | Robusta | Komodor | KubePilot |
-|---|---|---|---|---|
-| Deterministic-first (zero-token) | ✗ | partial | ✗ | ✓ |
-| Skills in Git | ✗ | partial | ✗ | ✓ |
-| CLI-native UX | ✓ | ✗ | ✗ | ✓ |
-| Approval gate | ✗ | ✗ | ✓ SaaS | ✓ local |
-| Structured patches, **no shell** | ✗ | ✗ | ✗ | ✓ |
-| Zero-dependency core | ✗ | ✗ | ✗ | ✓ |
-| CI integration | ✗ | ✗ | ✗ | ✓ `check` |
-| Audit trail | ✗ | partial | ✓ paid | ✓ JSONL |
-
-The fix to "OOMKilled containers" is always the same. So are the fixes to ImagePullBackOff, CrashLoopBackOff with a missing env var, and unschedulable pods with resource contention. **A Markdown file can encode that** — as a bounded, reviewable, structured action, not a blob of shell. KubePilot does.
-
-> **Security is the product, not a footnote.** No shell, ever; a closed verb allowlist (`delete`/`exec`/`drain` are not representable); only the bounded compiler's output may auto-apply; logs are scrubbed before any model sees them. See **[SECURITY.md](SECURITY.md)**.
-
----
-
-## Install
+No cluster, no API key, no dependencies beyond Python 3.11:
 
 ```bash
-pip install kubepilot              # deterministic core — zero third-party deps
-pip install 'kubepilot[llm]'       # + tier-two log analysis (adds pydantic)
-pipx install kubepilot             # or, isolated; pipx run kubepilot demo for a one-shot try
+pipx install git+https://github.com/hash066/kubepilot
+kubepilot demo                # the full loop against bundled broken workloads
 ```
 
-The core is **standard-library only** — nothing reaches the network or a model. `kubectl` is used only in live mode (KubePilot inherits your existing kubeconfig auth, including cloud exec plugins). Try it immediately, no cluster and no key:
+Then, against a cluster, starting with commands that change nothing:
 
 ```bash
-kubepilot demo                     # scripted end-to-end run on bundled fixtures
-kubepilot run --sim                # one autonomous pass against the same fixtures
+kubepilot scan                # what is broken
+kubepilot run --dry-run       # what it would do about it, and why
+kubepilot run                 # one real pass: apply low-risk fixes, queue the rest
+kubepilot fix <id>            # review and approve a queued fix
 ```
 
----
+`run` acts on your current kubeconfig context and prints its name first.
 
-## Skills — remediation as code
+## What makes it safe to leave running
 
-A **skill** is a Markdown file with a YAML frontmatter header. It declares which incident reasons it handles, its risk class, and — for auto-eligible fixes — a **structured action** (`verb` + `target` + validated params) that KubePilot compiles to a fixed kubectl argv. No shell strings, no arbitrary commands.
+The interesting question about automatic remediation is not whether it can fix things, but what happens when it is wrong. KubePilot's answer is to make the space of possible actions very small.
+
+**Five verbs, four kinds.** `set_resources`, `rollout_restart`, `rollout_undo`, `scale` and `patch`, on Deployments, StatefulSets, DaemonSets and HPAs. `delete`, `exec`, `apply` and `drain` have no representation in the action type. Commands run as argument lists, never through a shell.
+
+**A patch can only tighten.** Patches are checked against an allowlist of fields. Security fields accept only their hardened value. An image, a command, an environment variable or a volume cannot be expressed.
+
+**Approval does not unlock more.** Command strings from a playbook or a model go through the same checks. Saying yes runs one of the same five operations or nothing.
+
+**The right workload, or none.** The target comes from the pod's owner references, not from its name, and only the container at fault is changed.
+
+**"Healed" means healthy.** A fix counts only when the rollout completes. If the fault is still there on the next scan, the incident reopens.
+
+**It knows when to stop.** Three automatic attempts per workload in 24 hours, then it asks: memory that keeps growing is a leak. Automatic memory increases stop at 4Gi.
+
+**It stays out of the way of others.** Workloads managed by Argo CD or Flux are not changed directly, system namespaces are off limits for automatic fixes, and `kubepilot.dev/auto: "false"` on a workload opts it out.
+
+**In the cluster, RBAC repeats the limits.** The [ClusterRole](https://github.com/hash066/kubepilot/blob/master/deploy/rbac.yaml) grants reads plus `patch` on those four kinds. No Secrets, no create, no delete, no exec. RBAC cannot restrict *which fields* a patch touches; that part is enforced in code.
+
+The full threat model, including what KubePilot does not protect against, is in [SECURITY.md](https://github.com/hash066/kubepilot/blob/master/SECURITY.md).
+
+## Tested by breaking a real cluster
+
+On every pull request, CI creates a [kind](https://kind.sigs.k8s.io) cluster, deploys KubePilot with its real ServiceAccount, breaks things, and then checks the cluster itself rather than KubePilot's own report. The script is [`deploy/smoke-test.sh`](https://github.com/hash066/kubepilot/blob/master/deploy/smoke-test.sh).
+
+| Broken or tempting | What has to happen |
+|---|---|
+| App that needs more memory than its limit | Limit raised by 50%, both replicas running, no human involved |
+| Deploy with an image that does not exist | Waits. After approval, rolls back to the previous revision by number |
+| Crash loop on its very first revision | Waits, and says there is nothing to roll back to |
+| Privileged container | Waits |
+| No memory limit, and no usage data to size one | Waits, because a limit would be a guess |
+| Missing Secret, impossible memory request, blind autoscaler | Waits, and shows the cause |
+| Healthy Deployment `shop` next to a flagged StatefulSet `shop-db` | `shop` is not touched |
+| Healthy 2Gi app next to a sidecar without a limit | The app keeps its 2Gi |
+| Policy kill-switch flipped in the ConfigMap | The running pod obeys without a restart |
+
+**Status:** v0.1, alpha. It has been tested on kind, not run in production. If you try it on something you care about, start with `--dry-run`.
+
+## Playbooks are Markdown files
+
+A playbook (a "skill") says which fault it handles, how risky the fix is, and which bounded action to take. It lives in Git and is reviewed like code.
 
 ```markdown
 ---
 name: oomkilled
-title: "OOMKilled — container exceeded memory limits"
 reasons: [OOMKilled]
 severity: high
-risk: low            # low + auto:true → eligible for auto-apply
+risk: low            # low risk and auto: true → may be applied automatically
 auto: true
-summary: "Raise the memory limit ~1.5× and set a matching request floor."
 action: bump-memory-limit
-verb: set_resources               # ← bounded, allowlisted verb
-target: Deployment                # ← allowlisted kind
-limits:   [memory={new_limit}]    # ← validated params, templated against the incident
-requests: [memory={new_value}]
+verb: set_resources
+target: Deployment                # the workload that owns the pod
+limits: [memory={new_limit}]      # computed from the container that was killed
 verify:
-  - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
+  - kubectl -n {namespace} rollout status {resource} --timeout=120s
 rollback:
-  - kubectl -n {namespace} rollout undo deployment/{workload}
-references:
-  - https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource/
+  - kubectl -n {namespace} rollout undo {resource}
 ---
 ```
 
-The allowed verbs are a closed set — `set_resources`, `rollout_restart`, `rollout_undo`, `scale`, `patch` (strategic-merge). Skills that need only inspection or human-run runbooks omit `verb:` and carry read-only `commands:` (always approval-gated). **Add your own** by dropping a `.md` file into `skills/`. No code changes. The library ships with 14 skills covering the most common production incidents.
+| Playbook | Handles | Risk | Automatic |
+|---|---|---|---|
+| `oomkilled` | Container killed for memory | low | yes |
+| `missing-resource-limits` | No memory limit | low | yes, if metrics-server can say what it uses |
+| `high-restarts` | Many restarts, the last one within the hour | low | yes |
+| `crashloopbackoff` | Crash loop | medium | no, proposes a rollback |
+| `imagepullbackoff` | Image cannot be pulled | medium | no, proposes a rollback |
+| `stuck-rollout` | Rollout past its deadline | medium | no, proposes a rollback |
+| `hpa-misconfiguration` | Autoscaler cannot act | medium | no, adds a missing CPU request |
+| `privileged-pod` | Privileged container or host mount | high | no, proposes a hardening patch |
+| `config-error` | Missing ConfigMap or Secret | medium | no, inspection only |
+| `probe-failure` | Readiness probe never passes | medium | no, inspection only |
+| `unschedulable-pod` | No node fits | high | no, inspection only |
+| `node-pressure` | Node low on memory, disk or PIDs | high | no, inspection only |
+| `dns-failure`, `overprovisioned` | Runbooks to read, no detector yet | medium | no |
 
-Browse the library:
+To add your own, copy the library, point `KUBEPILOT_SKILLS_DIR` at it and drop in a file. The schema is in [skills/README.md](https://github.com/hash066/kubepilot/blob/master/skills/README.md).
+
+## How a pass works
+
+```
+scan → match a playbook → build the action → policy → apply → verify → audit
+             │                   │              │
+             │                   │              └─ not automatic: pull request or approval queue
+             │                   └─ does not fit the five verbs, or the facts are missing: ask a human
+             └─ application crash: optionally ask a model to explain the scrubbed logs
+```
+
+Before changing anything live, KubePilot re-reads the workload. If a rollout is in progress it leaves it for the next pass, and if it cannot read the workload it leaves it alone.
+
+### Policy
 
 ```bash
-kubepilot skills list
-kubepilot skills show oomkilled
+kubepilot policy show
+kubepilot policy set require_approval_all=true     # kill-switch: nothing is automatic
+kubepilot policy set auto_max_memory=2Gi
+kubepilot policy set protected_namespaces=kube-system,payments
 ```
 
----
+If the policy file cannot be parsed, automation switches off instead of falling back to defaults.
+
+### Pull requests instead of direct changes
+
+With `git_repo` and a `GITHUB_TOKEN` configured, a fix that needs approval and can be written as desired state becomes a pull request against your manifests, for a person to merge and Argo CD or Flux to apply. See it without a cluster: `kubepilot run --sim --pr`.
+
+### Audit trail
+
+Every decision is one JSON line in `~/.kubepilot/audit.jsonl`, chained by hash. `kubepilot audit --verify` finds edits, deletions and reordering.
+
+## Where a model fits, and where it does not
+
+It is off by default. When you turn it on, it is asked about application crashes, whose cause is in the logs, and it returns an explanation that is shown next to the plan. It cannot trigger an action.
+
+Logs are reduced to the last 100 relevant lines and scrubbed first: passwords, tokens, private keys, authorization headers, credentials in URLs, common provider key formats, e-mail and IP addresses. That is pattern matching, so it is a strong filter and not a guarantee. If log lines may not leave the cluster at all, use a local model.
+
+| `KUBEPILOT_LOG_PROVIDER` | What it uses |
+|---|---|
+| `off` (default) | Nothing leaves the machine |
+| `ollama` | A local model at `KUBEPILOT_OLLAMA_HOST` |
+| `openai` | Any OpenAI-compatible endpoint: `KUBEPILOT_LLM_BASE_URL`, `KUBEPILOT_LLM_MODEL`, `KUBEPILOT_LLM_KEY` |
+| `remote` | A [proxy](https://github.com/hash066/kubepilot/tree/master/proxy) you host, at `KUBEPILOT_CLOUD_URL` |
+
+These need the `llm` extra: `pipx install 'kubepilot[llm] @ git+https://github.com/hash066/kubepilot'`.
+
+## Run it in a cluster
+
+```bash
+docker build -t ghcr.io/hash066/kubepilot:v0.1.0 .   # then push it, or `kind load` it
+kubectl apply -k deploy/
+kubectl -n kubepilot-system logs -f deploy/kubepilot
+```
+
+The pod runs as non-root with a read-only filesystem and no Linux capabilities. Details, the pull request setup and tuning are in [deploy/README.md](https://github.com/hash066/kubepilot/blob/master/deploy/README.md). It can also expose Prometheus metrics and send Slack or webhook events ([docs/integrations.md](https://github.com/hash066/kubepilot/blob/master/docs/integrations.md)).
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `kubepilot run` | **Quickstart** — one autonomous pass: auto-apply low-risk, queue the rest |
-| `kubepilot status` | Cluster health snapshot: pods, cost waste, open incidents |
-| `kubepilot scan` | One detection pass — list every incident found |
-| `kubepilot diagnose [INC]` | AI root-cause analysis (offline engine or LLM) |
-| `kubepilot plan [INC]` | Show the remediation plan without applying it |
-| `kubepilot fix [INC]` | Approve and execute — `--auto` skips the prompt, `--dry-run` previews |
-| `kubepilot loop` | Full autonomous loop: detect → diagnose → gate → apply → verify → repeat |
-| `kubepilot watch` | Live terminal dashboard of cluster health |
-| `kubepilot rollback INC` | Revert a remediation using the skill's rollback steps |
-| `kubepilot check` | CI gate — exits non-zero if incidents at/above the threshold exist |
-| `kubepilot audit` | View the append-only JSONL audit trail |
-| `kubepilot incidents` | List recent incidents and their status |
-| `kubepilot init` | Scaffold `~/.kubepilot/config.toml` + `policy.toml` |
-| `kubepilot skills` | Browse the skills library |
-| `kubepilot policy` | View or edit the RemediationPolicy |
-| `kubepilot demo` | Full end-to-end demo against bundled fixtures (no cluster) |
+| `scan`, `status`, `watch` | Find faults, summarise the cluster, refresh live |
+| `plan [ID]`, `diagnose [ID]` | Show the fix, its risk, and whether policy allows it |
+| `run [--dry-run]`, `loop --auto` | One pass, or run continuously |
+| `fix [ID]` | Review and approve (`--dry-run`, `--yes`, `--pr`) |
+| `rollback ID` | Undo a fix |
+| `check --fail-on high` | Exit non-zero if there are open incidents, for CI |
+| `incidents`, `audit [--verify]` | History |
+| `skills`, `policy`, `config`, `init`, `demo` | Setup and exploration |
 
-**Global flags** — work on every command:
-
-```
---sim            Use bundled fixtures (offline, no cluster, no creds)
---namespace NS   Scope to one namespace
---context CTX    Use a specific kubeconfig context
---json           Machine-readable JSON output
-```
-
----
-
-## Autonomy model
-
-Default posture: **auto-apply low-risk, approve everything else** — and **only the bounded compiler's structured output is ever eligible for auto-apply.** Legacy command strings, manual runbooks, and LLM-authored fixes always route to a human, no matter what risk they self-report.
-
-```
-                       ┌──────────────── structured? ────────────────┐
-detect → diagnose ─────┤                                             │
-   │   (deterministic  │  yes → compile bounded action               │  no → manual /
-   │    skills first)  │        ↓                                    │       legacy / LLM
-   │                   │  policy gate: risk≤low & auto → AUTO-APPLY   │       → ALWAYS approve
-   │                   │     else → PR (GitOps) ─or─ AWAIT APPROVAL   │
-   └─ opaque crash? ───┘                ↓                            ↓
-      (CrashLoop/…)            reconcile guard → apply → verify → audit
-         ↓                     (skip if mid-rollout / already satisfied)
-   tier-two model on
-   SCRUBBED logs only
-```
-
-Change the threshold without touching code:
-
-```bash
-kubepilot policy set auto_max_risk=medium   # auto-apply medium-risk too
-kubepilot policy set auto_remediate=false   # full approval mode
-```
-
-Everything is recorded in `~/.kubepilot/audit.jsonl` — approved by `policy:auto`, `human`, or surfaced as a `pull_request`.
-
-### Hybrid write model — apply low, PR high
-
-When a fix needs approval, KubePilot can open a **pull request** carrying the declarative patch instead of just queueing it. Low-risk structured fixes still apply directly; medium/high-risk declarative fixes (e.g. `drop-privileges`, `fix-hpa`) become a strategic-merge patch on a branch, for a human to merge and Argo/Flux to reconcile. Imperative fixes (`rollout_undo`) and unstructured ones stay in the terminal queue.
-
-```bash
-kubepilot run --sim --pr            # see it: low-risk heals, high-risk "opens a PR"
-```
-
-The PR path is live only when a repo **and** a `GITHUB_TOKEN` are configured (`git_repo` + the token from the environment / a mounted Secret). The token's only power is opening PRs — it never touches the cluster. It's all stdlib (`urllib`), so the zero-dependency core is unchanged.
-
----
-
-## Run it in your cluster
-
-The same loop runs unattended as a Deployment: the **RemediationPolicy** (not a human at a terminal) becomes the gate, and the pod heals continuously.
-
-```bash
-# 1. (optional) enable the PR path for medium/high-risk fixes
-kubectl create namespace kubepilot-system
-kubectl -n kubepilot-system create secret generic kubepilot-secrets \
-  --from-literal=GITHUB_TOKEN=ghp_your_fine_grained_pat
-
-# 2. deploy
-kubectl apply -k deploy/
-
-# 3. watch it work — the audit trail is the pod's structured stdout
-kubectl -n kubepilot-system logs -f deploy/kubepilot
-```
-
-The bundled **ClusterRole is the action allowlist in RBAC form** — reads for detection plus only the `patch`/`update` verbs the compiler emits; no `create`/`delete`/`exec`, no `secrets`, no wildcards. The pod runs non-root, read-only-rootfs, all caps dropped. Full guide: **[deploy/README.md](deploy/README.md)**.
-
-### Integrations — no new dashboard
-
-KubePilot surfaces in the tools you already run, not a pane of glass you have to adopt: a Prometheus **`/metrics`** endpoint (Grafana-ready) for state, and **Slack / generic webhooks** for events (fix applied, PR opened, remediation failed). Both stdlib-only, off by default. See **[docs/integrations.md](docs/integrations.md)**.
-
-### Fleet mode (multi-cluster)
-
-Optionally, many clusters can report snapshots + remediations to a control plane for one aggregated **fleet view** — set a `cluster_id` + `api_url` to turn it on (off by default; the core never phones home). This is the open-core → SaaS boundary. See **[docs/fleet.md](docs/fleet.md)**.
-
----
-
-## CI integration
-
-```yaml
-# .github/workflows/cluster-health.yml
-- name: KubePilot health gate
-  run: kubepilot check --fail-on high
-  # exits 1 if any high/critical incidents are open; blocks the deploy
-```
-
----
-
-## Configuration
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `KUBEPILOT_API_URL` | `http://localhost:8000` | Self-hosted control-plane URL (for LLM diagnosis) |
-| `KUBEPILOT_SKILLS_DIR` | `./skills` | Override the skills library path |
-| `KUBEPILOT_HOME` | `~/.kubepilot` | State, audit log, config |
-| `KUBEPILOT_NAMESPACE` | (all) | Default namespace |
-| `KUBEPILOT_LOG_PROVIDER` | `off` | Tier-two log RCA: `off` · `openai` · `ollama` · `remote` |
-| `KUBEPILOT_LLM_BASE_URL` | (unset) | OpenAI-compatible endpoint (Nebius/OpenAI/…) for `openai` |
-| `KUBEPILOT_LLM_MODEL` | (unset) | Model id for the `openai` provider |
-| `KUBEPILOT_LLM_KEY` | (unset) | Your LLM API key (env only) — all three engage the AI |
-| `KUBEPILOT_OLLAMA_HOST` | `http://localhost:11434` | Air-gapped local model endpoint |
-| `KUBEPILOT_GIT_REPO` | (unset) | GitOps PR target `owner/repo` for the hybrid write model |
-| `GITHUB_TOKEN` | (unset) | PR token (env / mounted Secret only) — enables the PR path |
-| `KUBEPILOT_CLUSTER_ID` | (unset) | Name this cluster to enable the fleet uplink (with `api_url`) |
-| `KUBEPILOT_METRICS_PORT` | (unset) | Serve Prometheus `/metrics` on this port during `loop` |
-| `KUBEPILOT_SLACK_WEBHOOK` | (unset) | Slack incoming-webhook URL for event notifications |
-| `KUBEPILOT_WEBHOOK_URL` | (unset) | Generic JSON webhook (PagerDuty/Lambda/n8n/…) for events |
-
-**The deterministic engine is fully offline and needs nothing.** It alone resolves the structured ~90% (OOMKilled, ImagePull, ConfigError, …) at zero token cost — the `demo` and `--sim` runs use only this. The tier-two model is **opt-in** and consulted *only* for opaque application crashes (`CrashLoopBackOff`, `HighRestarts`):
-
-- **`off`** (default) — deterministic only. No model, no network. Nothing is configured out of the box, so nothing is sent anywhere.
-- **`openai`** (BYO key) — point at any OpenAI-compatible endpoint with **your own** key:
-  ```bash
-  export KUBEPILOT_LLM_BASE_URL=https://api.studio.nebius.ai/v1   # Nebius / OpenAI / Together / vLLM
-  export KUBEPILOT_LLM_MODEL=Qwen/Qwen2.5-Coder-7B-Instruct
-  export KUBEPILOT_LLM_KEY=...                                    # engages only when all three are set
-  ```
-- **`ollama`** (air-gapped) — a local model; nothing leaves the machine. Needs the `[llm]` extra.
-- **`remote`** (keyless for users) — point `KUBEPILOT_CLOUD_URL` at a [proxy](proxy/) you host that holds the key; testers get AI with no key of their own. Great for giving out a hosted trial.
-
-The first three need `pip install 'kubepilot[llm]'`. Logs are capped and stripped of JWTs, passwords, tokens, and IPs **before** anything is sent ([scrub.py](kubepilot/loganalysis/scrub.py)). See [SECURITY.md](SECURITY.md).
-
----
-
-## Skills library (14 built-in)
-
-| Skill | Incident | Risk | Auto |
-|---|---|---|---|
-| `oomkilled` | OOMKilled | low | ✓ |
-| `high-restarts` | HighRestarts | low | ✓ |
-| `missing-resource-limits` | MissingLimits | low | ✓ |
-| `overprovisioned` | OverProvisioned | low | ✓ |
-| `crashloopbackoff` | CrashLoopBackOff | medium | ✗ |
-| `imagepullbackoff` | ImagePullBackOff, ErrImagePull | medium | ✗ |
-| `probe-failure` | ReadinessFailed, LivenessFailed | medium | ✗ |
-| `stuck-rollout` | RolloutStuck | medium | ✗ |
-| `hpa-misconfiguration` | HPAMisconfigured | medium | ✗ |
-| `config-error` | CreateContainerConfigError | medium | ✗ |
-| `dns-failure` | DNSFailure | medium | ✗ |
-| `privileged-pod` | PrivilegedPod | high | ✗ |
-| `unschedulable-pod` | Unschedulable | high | ✗ |
-| `node-pressure` | NodePressure | high | ✗ |
-
----
+Every command accepts `--sim`, `-n/--namespace`, `--context` and `--json`. `kubepilot config` shows the active settings, and `kubepilot init` writes a commented config file.
 
 ## Contributing
 
-Drop a `.md` file in `skills/` — that's it. See [`skills/README.md`](skills/README.md) for the schema.
+```bash
+pip install -e '.[dev]'
+pytest && ruff check kubepilot tests
+./deploy/smoke-test.sh        # needs docker, kind and kubectl
+```
 
-For code contributions: `python -m pytest` (95 tests) and `ruff check kubepilot`. The core stays standard-library-only; anything that needs pydantic belongs under the `[llm]` extra.
+The core uses the standard library only; anything that needs a package belongs in the `llm` extra. If you find a way to make KubePilot do something it should not, please [report it privately](https://github.com/hash066/kubepilot/security/advisories/new).
 
----
-
-## License
-
-Apache-2.0
+Apache-2.0.

@@ -58,7 +58,7 @@ def test_init_scaffolds_config_and_policy(capsys):
 def test_audit_records_remediations(capsys):
     main(["fix", "--sim", "--yes"])
     capsys.readouterr()
-    assert main(["audit"]) == 0
+    assert main(["audit", "--sim"]) == 0
     assert "REMEDIATE" in capsys.readouterr().out
 
 

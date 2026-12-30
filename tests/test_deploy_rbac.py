@@ -32,7 +32,7 @@ def test_rbac_file_exists():
 
 def test_no_dangerous_verbs():
     # The compiler can never produce these; RBAC must not grant them either.
-    forbidden = {"create", "delete", "deletecollection", "patch/exec", "*"}
+    forbidden = {"create", "update", "delete", "deletecollection", "*"}
     assert _arrays("verbs").isdisjoint(forbidden)
 
 
@@ -43,8 +43,8 @@ def test_no_secret_access_or_wildcard_resource():
 
 
 def test_grants_the_verbs_the_compiler_emits():
-    # set_resources / patch → patch+update; scale → update; reads → get/list/watch.
-    assert {"get", "list", "watch", "patch", "update"} <= _arrays("verbs")
+    # Every write kubectl sends for the five actions is a patch; everything else is a read.
+    assert _arrays("verbs") == {"get", "list", "watch", "patch"}
 
 
 def test_grants_exactly_the_target_resources():

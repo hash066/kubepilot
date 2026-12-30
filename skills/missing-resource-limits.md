@@ -1,21 +1,21 @@
 ---
 name: missing-resource-limits
-title: "MissingLimits — workload has no resource requests or limits"
+title: "MissingLimits — container has no memory limit"
 reasons: [MissingLimits]
 severity: low
 risk: low
 auto: true
-summary: "Apply sane default CPU and memory requests and limits so the scheduler and QoS behave predictably."
+summary: "Set requests and a memory limit sized from observed usage. Waits for a human if there is no usage data."
 action: set-default-limits
 verb: set_resources
 target: Deployment
-requests: [cpu=100m, memory=128Mi]
-limits: [cpu=500m, memory=512Mi]
+requests: [cpu={cpu_request}, memory={memory_request}]
+limits: [memory={memory_limit}]
 verify:
-  - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
-  - kubectl -n {namespace} get pods -l app={workload}
+  - kubectl -n {namespace} rollout status {resource} --timeout=120s
+  - kubectl -n {namespace} get {resource}
 rollback:
-  - kubectl -n {namespace} rollout undo deployment/{workload}
+  - kubectl -n {namespace} rollout undo {resource}
 references:
   - https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
   - https://kubernetes.io/docs/tasks/administer-cluster/manage-resources/quota-memory-cpu-namespace/
@@ -33,7 +33,7 @@ The manifest simply omits the `resources` block. Without requests the scheduler 
 - Sample real usage with `kubectl top pod {pod}` to pick defaults that reflect actual consumption.
 
 ## Remediation
-KubePilot classifies this as LOW risk and may auto-apply it under an approve-only + auto-low-risk policy. Set modest default requests (so the scheduler reserves room) and limits (so the container cannot run away), derived from observed usage where available. This moves the pod into the `Burstable` QoS class and makes scheduling and eviction deterministic. Re-tune once a few days of usage data accumulate.
+KubePilot classifies this as LOW risk, but only applies it automatically when metrics-server can tell it what the container really uses. The memory limit is at least twice the observed usage (minimum 512Mi), the request covers current usage (minimum 128Mi), and nothing the owner already set is lowered. Without usage data a limit would be a guess that could kill a healthy app, so the fix waits for a human. No CPU limit is set, because throttling is not a repair. One sample is not a peak: re-tune after a few days of data.
 
 ## Prevention
 Enforce a `LimitRange` per namespace to inject defaults automatically, add a policy (e.g. Kyverno/Gatekeeper) that rejects pods without resources, and bake requests/limits into Helm chart values so new workloads ship with them from day one.

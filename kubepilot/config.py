@@ -8,7 +8,12 @@ deterministic skills engine.
 from __future__ import annotations
 
 import os
+import re
+import sys
+import time
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,27 +25,67 @@ def home_dir() -> Path:
     return base
 
 
+@contextmanager
+def locked(path: Path) -> Iterator[None]:
+    """Serialise writers of ``path`` (in-cluster, the loop and an exec'd `fix` overlap).
+
+    A lock file rather than fcntl/msvcrt, so it behaves the same on every platform. One left
+    behind by a killed process is taken over after ten seconds."""
+    lock = path.with_name(path.name + ".lock")
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL))
+            break
+        except (FileExistsError, PermissionError):  # Windows reports a lock in deletion as EPERM
+            try:
+                if time.time() - lock.stat().st_mtime > 10:
+                    lock.unlink(missing_ok=True)
+            except OSError:
+                if not os.access(path.parent, os.W_OK):
+                    raise
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+_scope = ""
+
+
+def set_scope(scope: str) -> None:
+    """Choose whose incidents this run works on: ``"sim"`` or a kubeconfig context."""
+    global _scope
+    _scope = scope
+
+
+def scope() -> str:
+    return _scope
+
+
+def scope_dir() -> Path:
+    """Per-cluster state, so staging, production and the simulator never mix."""
+    path = home_dir() / "clusters" / (re.sub(r"[^A-Za-z0-9_.\-]", "_", _scope).lstrip(".") or "default")
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def skills_dir() -> Path:
     """Resolve the skills library directory.
 
     1. ``KUBEPILOT_SKILLS_DIR`` env override
-    2. the repo-root ``skills/`` folder (monorepo layout)
-    3. ``~/.kubepilot/skills``
+    2. the library bundled with an installed package
+    3. the repo's ``skills/`` folder, when running from a checkout
     """
     env = os.environ.get("KUBEPILOT_SKILLS_DIR")
     if env:
         return Path(env)
     here = Path(__file__).resolve()
-    # standalone repo: kubepilot/skills/ lives at parents[1]
-    # monorepo: skills/ lives at parents[2] (E:/Forge/skills/)
-    for depth in (1, 2):
-        candidate = here.parents[depth] / "skills"
+    # Bundled first: in an installed package the checkout path would be
+    # `site-packages/skills`, which any other distribution could provide.
+    for candidate in (here.parent / "_skills", here.parents[1] / "skills"):
         if candidate.is_dir():
             return candidate
-    # Packaged wheel: skills are force-included alongside the package.
-    bundled = here.parent / "_skills"
-    if bundled.is_dir():
-        return bundled
     return home_dir() / "skills"
 
 
@@ -91,8 +136,8 @@ class Config:
                 cfg.llm_model = str(data.get("llm_model", cfg.llm_model))
                 cfg.cluster_id = str(data.get("cluster_id", cfg.cluster_id))
                 cfg.metrics_port = int(data.get("metrics_port", cfg.metrics_port))
-            except Exception:
-                pass
+            except (OSError, ValueError, TypeError) as exc:
+                print(f"warning: {toml_path} is invalid, using defaults ({exc})", file=sys.stderr)
         cfg.api_url = os.environ.get("KUBEPILOT_API_URL", cfg.api_url)
         cfg.api_key = os.environ.get("KUBEPILOT_API_KEY", cfg.api_key)
         cfg.tenant_id = os.environ.get("KUBEPILOT_TENANT", cfg.tenant_id)

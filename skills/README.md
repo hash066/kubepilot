@@ -31,11 +31,11 @@ Then **one** remediation surface — prefer the structured form:
 | Key | Form | Meaning |
 | --- | --- | --- |
 | `verb` | scalar | One of `set_resources`, `rollout_restart`, `rollout_undo`, `scale`, `patch`. |
-| `target` | scalar | `Deployment` \| `StatefulSet` \| `DaemonSet` \| `HorizontalPodAutoscaler`. |
+| `target` | scalar | `Deployment` means "the workload that owns the pod", whichever of the three kinds it is. `HorizontalPodAutoscaler` targets the autoscaler. |
 | `requests` / `limits` | inline list | For `set_resources`: `[cpu=100m, memory=128Mi]` (templated). |
 | `replicas` | scalar | For `scale`. |
 | `to_revision` | scalar | Optional, for `rollout_undo`. |
-| `patch_json` | quoted scalar | For `patch`: a one-line strategic-merge JSON object. |
+| `patch_json` | quoted scalar | For `patch`: a one-line JSON object using only the [allowed fields](../SECURITY.md#2-structured-remediation-not-arbitrary-commands). |
 
 KubePilot compiles a structured action to a **fixed kubectl argv** — no shell, no string
 interpolation. The verb and target are closed allowlists; `delete`, `exec`, `drain`, `apply -f`
@@ -48,8 +48,8 @@ and friends are not representable. **Only a structured action is ever eligible f
 | `commands` | block list | Templated `kubectl` strings, for inspection-only or human-run runbooks. |
 
 Each `commands` string is vetted at runtime: it must be a plain `kubectl` call with an allowlisted
-sub-verb (`get`/`describe`/`logs`/`top`/`set`/`rollout`/`scale`/`patch`/`annotate`/`label`) and is
-executed as argv (never a shell). A skill that carries only `commands` (no `verb`) **never**
+read verb (`get`/`describe`/`logs`/`top`/`rollout status`), or a write that is one of the five
+structured actions. It is executed as argv, never through a shell. A skill that carries only `commands` (no `verb`) **never**
 auto-applies, regardless of its `auto`/`risk` — it always routes to a human.
 
 ### Allowed value forms
@@ -62,8 +62,8 @@ The parser supports only three shapes — no nested maps, no folded (`>`) or lit
 
   ```yaml
   commands:
-    - kubectl -n {namespace} set resources deployment/{workload} --limits=memory={new_limit}
-    - kubectl -n {namespace} rollout restart deployment/{workload}
+    - kubectl -n {namespace} describe pod {pod}
+    - kubectl -n {namespace} logs {pod} -c {container} --tail=50
   ```
 
 Any string containing a `:` or other special characters MUST be wrapped in double quotes, e.g.
@@ -82,10 +82,12 @@ at remediation time. Leave them literal in the skill file:
 | --- | --- |
 | `{namespace}` | The incident's namespace. |
 | `{workload}` | The Deployment/StatefulSet/DaemonSet name (or node name for node-scoped skills). |
+| `{resource}` | The owning workload as kubectl wants it, e.g. `statefulset/db`. |
 | `{pod}` | The affected pod name. |
 | `{container}` | The affected container name. |
-| `{new_limit}` | A computed resource limit (e.g. memory/CPU ceiling). |
-| `{new_value}` | A computed value (request, replica count, port, image ref, etc.). |
+| `{new_limit}` | The current memory limit of that container plus 50%. |
+| `{cpu_request}`, `{memory_request}`, `{memory_limit}` | Values sized from observed usage. |
+| `{previous_revision}` | The Deployment revision a rollback restores. |
 
 ## Autonomy and risk model
 
@@ -93,7 +95,7 @@ KubePilot runs under an **approve-only + auto-low-risk** policy:
 
 - A skill is auto-applied **only** when it has a structured `verb` **and** `risk: low` **and**
   `auto: true`. These are reversible, low-blast-radius fixes (rolling restarts, bumping a memory
-  limit, setting default requests, rightsizing down) compiled to a bounded kubectl action.
+  limit, setting requests) compiled to a bounded kubectl action.
 - **Everything else requires human approval** before KubePilot acts — any `medium`/`high` risk, any
   skill with `auto: false`, and **any skill without a structured action** (manual/legacy `commands`).
   The bounded compiler's output is the *only* thing that auto-applies; a raw command string never
@@ -123,7 +125,7 @@ can be safely automated (e.g. MissingLimits). The two are independent.
 | imagepullbackoff | ImagePullBackOff, ErrImagePull | high | medium | false |
 | high-restarts | HighRestarts | high | low | true |
 | missing-resource-limits | MissingLimits | low | low | true |
-| overprovisioned | OverProvisioned | low | low | true |
+| overprovisioned (runbook, no detector) | OverProvisioned | low | medium | false |
 | privileged-pod | PrivilegedPod | high | high | false |
 | probe-failure | ProbeFailure | medium | medium | false |
 | stuck-rollout | StuckRollout | high | medium | false |
@@ -131,4 +133,4 @@ can be safely automated (e.g. MissingLimits). The two are independent.
 | hpa-misconfiguration | HPAMisconfigured | medium | medium | false |
 | config-error | CreateContainerConfigError | high | medium | false |
 | node-pressure | NodePressure, DiskPressure, MemoryPressure | high | high | false |
-| dns-failure | DNSFailure | medium | medium | false |
+| dns-failure (runbook, no detector) | DNSFailure | medium | medium | false |

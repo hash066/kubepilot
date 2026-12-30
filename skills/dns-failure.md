@@ -13,7 +13,6 @@ commands:
   - kubectl -n kube-system rollout restart deployment/coredns
 verify:
   - kubectl -n kube-system rollout status deployment/coredns --timeout=120s
-  - kubectl -n {namespace} run dns-probe --image=busybox:1.36 --restart=Never --rm -it --command -- nslookup kubernetes.default.svc.cluster.local
 rollback:
   - kubectl -n kube-system rollout undo deployment/coredns
 references:

@@ -5,16 +5,16 @@ reasons: [HPAMisconfigured]
 severity: medium
 risk: medium
 auto: false
-summary: "Fix the HPA so it can read metrics and scale: ensure resource requests, valid min/max, and a sane target."
-action: fix-hpa
-verb: patch
-target: HorizontalPodAutoscaler
-patch_json: '{"spec":{"minReplicas":1,"maxReplicas":10}}'
+summary: "Add the resource request the autoscaler needs to compute utilization."
+action: add-missing-request
+verb: set_resources
+target: Deployment
+requests: [cpu={cpu_request}]
 verify:
-  - kubectl -n {namespace} get hpa {workload}
-  - kubectl -n {namespace} describe hpa {workload}
+  - kubectl -n {namespace} rollout status {resource} --timeout=120s
+  - kubectl -n {namespace} get hpa {name}
 rollback:
-  - kubectl -n {namespace} rollout undo deployment/{workload}
+  - kubectl -n {namespace} rollout undo {resource}
 references:
   - https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/
   - https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale-walkthrough/
@@ -32,7 +32,7 @@ The autoscaler cannot compute or act on a desired replica count. Common faults: 
 - Confirm the scale-target's containers declare resource `requests`, and sanity-check `minReplicas`/`maxReplicas`/target.
 
 ## Remediation
-KubePilot classifies this as MEDIUM risk and requires approval. Fix the specific cause from the describe output: ensure metrics-server is running, add CPU/memory `requests` to the target deployment (utilization targets are meaningless without them), correct `minReplicas`/`maxReplicas` so min < max, and set a target utilization (~50-70% CPU is a common starting point). Re-check that the HPA reports a real current/target ratio and `ScalingActive: True`.
+KubePilot classifies this as MEDIUM risk and requires approval. It proposes a fix only for the one mechanical cause: the autoscaler reports `missing request for cpu` and names the container, so KubePilot adds that request to the target workload. Every other cause needs a person: metrics-server that is missing or unhealthy, a scale target that does not exist, or a utilization target that does not suit the app. Re-check that the HPA reports a real ratio and `ScalingActive: True`.
 
 ## Prevention
 Install and monitor metrics-server (or your custom-metrics pipeline) as a cluster prerequisite, require resource requests on any HPA target via policy, validate HPA specs in CI (min < max, target in range), and alert on `ScalingActive: False` so a silently broken autoscaler is caught before a load spike.

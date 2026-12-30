@@ -1,7 +1,7 @@
 from kubepilot import cluster, remediator
 
 _SPEC = {"verb": "set_resources", "target": "Deployment", "workload": "api",
-         "namespace": "shop", "params": {"limits": ["memory=192Mi"]}}
+         "namespace": "shop", "params": {"container": "c", "limits": ["memory=192Mi"]}}
 
 
 def _live(*, gen=5, obs=5, replicas=1, updated=1, mem="64Mi"):
@@ -42,16 +42,15 @@ def test_guard_proceeds_when_stable_and_unsatisfied(monkeypatch):
     assert outcome == remediator._PROCEED
 
 
-def test_guard_proceeds_when_resource_unreadable(monkeypatch):
-    # cannot confirm state → declarative apply is safe to retry
+def test_guard_leaves_an_unreadable_resource_alone(monkeypatch):
     monkeypatch.setattr(cluster, "get_resource", lambda *a, **k: None)
-    assert remediator._reconcile_guard(_SPEC, None)[0] == remediator._PROCEED
+    assert remediator._reconcile_guard(_SPEC, None)[0] == remediator._SKIP
 
 
 def test_apply_refuses_unsafe_legacy_plan():
     from kubepilot.models import Plan
     bad = Plan(skill="x", action="a", summary="", root_cause="", risk="low", auto=False,
                commands=["kubectl delete deploy/api"])
-    ok, log = remediator.apply(bad, sim=True, dry_run=False)
-    assert ok is False
-    assert any("refusing to execute" in line for line in log)
+    result = remediator.apply(bad, sim=True, dry_run=False)
+    assert result.outcome == remediator.FAILED
+    assert any("refusing to execute" in line for line in result.log)

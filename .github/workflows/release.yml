@@ -1,16 +1,36 @@
 name: release
 
-# On a version tag, build and push the container image to GHCR with no extra secrets
-# (uses the built-in GITHUB_TOKEN). PyPI publishing stays manual for now — see
-# docs/launch.md; to automate it later, add a job using pypa/gh-action-pypi-publish with
-# `permissions: id-token: write` and PyPI Trusted Publishing configured for this repo.
+# On a version tag: test, then push the image to GHCR and the package to PyPI.
+# One-time PyPI setup is described in docs/releasing.md.
 
 on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: read
+
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test
+        run: pip install -e ".[dev]" build twine && ruff check kubepilot tests && pytest -q
+      - name: Tag matches the package version
+        run: test "v$(python -c 'import kubepilot; print(kubepilot.__version__)')" = "$GITHUB_REF_NAME"
+      - name: Build and check
+        run: python -m build && twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
   image:
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,3 +50,16 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:${{ github.ref_name }}
             ghcr.io/${{ github.repository }}:latest
+
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write   # lets PyPI verify this workflow; there is no token to leak
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

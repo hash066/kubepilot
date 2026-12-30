@@ -59,7 +59,7 @@ def test_render_unknown_target_is_none():
 
 # ── open_pr (GitHub REST mocked at urllib) ───────────────────────────────────────
 class _Resp:
-    def __init__(self, payload: dict):
+    def __init__(self, payload: dict | list):
         self._b = json.dumps(payload).encode()
 
     def read(self) -> bytes:
@@ -78,6 +78,8 @@ def _mock_github(monkeypatch) -> list[tuple[str, str]]:
     def fake_urlopen(req, timeout=20):
         calls.append((req.method, req.full_url))
         url = req.full_url
+        if req.method == "GET" and "/pulls?" in url:
+            return _Resp([])  # no pull request open for this branch yet
         if req.method == "GET" and "/git/ref/heads/" in url:
             return _Resp({"object": {"sha": "base123"}})
         if req.method == "POST" and url.endswith("/git/refs"):
@@ -99,8 +101,8 @@ def test_open_pr_issues_expected_sequence(monkeypatch):
     url = gitops.open_pr("o/r", "main", "kubepilot/x", {"clusters/a.json": "{}"},
                          "title", "body", "tok")
     assert url == "https://github.com/o/r/pull/7"
-    # base sha → create branch → check file → put file → open PR
-    assert [m for m, _ in calls] == ["GET", "POST", "GET", "PUT", "POST"]
+    # already open? → base sha → create branch → check file → put file → open PR
+    assert [m for m, _ in calls] == ["GET", "GET", "POST", "GET", "PUT", "POST"]
 
 
 def test_open_pr_degrades_to_none_on_error(monkeypatch):

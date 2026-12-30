@@ -1,11 +1,34 @@
 {
-  "metadata": { "name": "notifier-6b8d9c7f5a-kp2lq", "namespace": "ops" },
+  "metadata": {
+    "name": "notifier-6b8d9c7f5a-kp2lq",
+    "namespace": "ops",
+    "labels": {
+      "pod-template-hash": "6b8d9c7f5a"
+    },
+    "ownerReferences": [
+      {
+        "apiVersion": "apps/v1",
+        "kind": "ReplicaSet",
+        "name": "notifier-6b8d9c7f5a",
+        "controller": true
+      }
+    ]
+  },
   "spec": {
     "containers": [
       {
         "name": "notifier",
         "image": "ops/notifier:v3.1.0",
-        "resources": { "requests": { "cpu": "50m", "memory": "64Mi" }, "limits": { "cpu": "100m", "memory": "128Mi" } }
+        "resources": {
+          "requests": {
+            "cpu": "50m",
+            "memory": "64Mi"
+          },
+          "limits": {
+            "cpu": "100m",
+            "memory": "128Mi"
+          }
+        }
       }
     ]
   },
@@ -16,7 +39,12 @@
         "name": "notifier",
         "ready": false,
         "restartCount": 0,
-        "state": { "waiting": { "reason": "CreateContainerConfigError", "message": "secret \"notifier-smtp\" not found" } }
+        "state": {
+          "waiting": {
+            "reason": "CreateContainerConfigError",
+            "message": "secret \"notifier-smtp\" not found"
+          }
+        }
       }
     ]
   }

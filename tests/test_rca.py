@@ -6,7 +6,7 @@ from kubepilot.skills import SkillRegistry
 def _oom_incident():
     return Incident(
         namespace="shop", kind="Pod", name="cart-7c5d-x2k9p", workload="cart",
-        reason="OOMKilled", severity="high",
+        reason="OOMKilled", severity="high", owner_kind="Deployment", container="cart",
         spec_excerpt={"containers": [{"name": "cart", "resources": {"limits": {"memory": "256Mi"}}}]},
     )
 

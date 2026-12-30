@@ -7,7 +7,10 @@ def _cs(**kw):
 
 def test_oomkilled_detected():
     pod = {
-        "metadata": {"name": "cart-7c5d-x2k9p", "namespace": "shop"},
+        "metadata": {"name": "cart-7c5d-x2k9p", "namespace": "shop",
+                     "labels": {"pod-template-hash": "7c5d"},
+                     "ownerReferences": [{"kind": "ReplicaSet", "name": "cart-7c5d",
+                                          "controller": True}]},
         "spec": {"containers": [{"name": "cart", "resources": {"limits": {"memory": "256Mi"}}}]},
         "status": {"phase": "Running", "containerStatuses": [
             _cs(lastState={"terminated": {"reason": "OOMKilled", "exitCode": 137}}, restartCount=4)
@@ -18,7 +21,7 @@ def test_oomkilled_detected():
     assert "OOMKilled" in reasons
     inc = next(i for i in found if i["reason"] == "OOMKilled")
     assert inc["severity"] == "high"
-    assert inc["workload"] == "cart"  # hash suffix stripped
+    assert (inc["owner_kind"], inc["workload"]) == ("Deployment", "cart")
 
 
 def test_crashloop_and_imagepull():

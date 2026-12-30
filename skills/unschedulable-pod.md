@@ -5,16 +5,16 @@ reasons: [Unschedulable]
 severity: medium
 risk: high
 auto: false
-summary: "Resolve scheduling constraints by scaling nodes, adjusting requests, or relaxing taints/affinity."
-action: resolve-scheduling
+summary: "Show what the scheduler is missing. Adding nodes or cutting requests is a capacity decision."
+action: inspect-scheduling
 commands:
   - kubectl -n {namespace} describe pod {pod}
-  - kubectl -n {namespace} set resources deployment/{workload} --requests=cpu=100m,memory=128Mi
+  - kubectl get nodes
 verify:
-  - kubectl -n {namespace} get pods -l app={workload} -o wide
-  - kubectl -n {namespace} rollout status deployment/{workload} --timeout=180s
+  - kubectl -n {namespace} get pod {pod} -o wide
+  - kubectl -n {namespace} rollout status {resource} --timeout=180s
 rollback:
-  - kubectl -n {namespace} rollout undo deployment/{workload}
+  - kubectl -n {namespace} rollout undo {resource}
 references:
   - https://kubernetes.io/docs/concepts/scheduling-eviction/
   - https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/
@@ -32,7 +32,7 @@ No node satisfies the pod's constraints. The constraint can be capacity (request
 - Inspect the pod's `nodeSelector`, `affinity`, `tolerations`, and resource `requests` to see which constraint is binding.
 
 ## Remediation
-KubePilot classifies this as HIGH risk and always requires human approval — the right fix depends on intent and may cost money. Options, chosen from the describe output: add nodes / let the cluster autoscaler provision capacity, lower the pod's resource requests if they were inflated, add a matching toleration, or relax an over-strict affinity/nodeSelector. Prefer the least-privilege change (fix the requests) over broadly removing scheduling guardrails.
+KubePilot shows what the scheduler is missing and changes nothing: cutting the request of a job that needs 32Gi only moves the failure. Depending on the message, add nodes or let the cluster autoscaler do it, lower a request that is known to be inflated, add a matching toleration, or relax an over-strict affinity rule.
 
 ## Prevention
 Right-size requests against real usage so pods fit, run the cluster autoscaler with sensible min/max, keep taints/affinity rules intentional and documented, and alert on pods Pending beyond a threshold so capacity gaps surface before they block a deploy.

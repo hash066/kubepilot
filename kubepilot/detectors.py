@@ -10,6 +10,8 @@ Ported from the DevForge operator, kept as the testable core of KubePilot.
 
 from __future__ import annotations
 
+import re
+from datetime import datetime, timezone
 from typing import Any
 
 # Reason -> default severity
@@ -27,27 +29,50 @@ SEVERITY = {
     "PrivilegedPod": "high",
     "HighRestarts": "high",
     "HPAMisconfigured": "medium",
+    "NodePressure": "high",
 }
 
 HIGH_RESTART_THRESHOLD = 5
+# Five restarts over a year is not an incident: the last one has to be recent.
+RECENT_RESTART_SECONDS = 3600
+# A pod gets this long to become ready before an unready probe counts as a fault.
+PROBE_GRACE_SECONDS = 120
+
+# Control-plane namespaces. Advisory findings (no limits, privileged) are normal there and
+# are not reported; nothing in them is ever auto-remediated (see policy.py).
+SYSTEM_NAMESPACES = ("kube-system", "kube-public", "kube-node-lease")
 
 
-def workload_name(name: str, kind: str = "Pod") -> str:
-    """Best-effort owning Deployment name (strips ReplicaSet + Pod hash suffixes)."""
-    if kind.lower() == "deployment":
-        return name
-    parts = name.split("-")
-    if len(parts) > 2:
-        return "-".join(parts[:-2])
-    return name
+def pod_owner(pod: dict[str, Any]) -> tuple[str, str]:
+    """``(kind, name)`` of the workload that controls this pod, from its ownerReferences.
+
+    Never inferred from the pod name: `shop-db-0` belongs to StatefulSet `shop-db`, and
+    cutting suffixes off the string gives `shop`, which may be somebody else's Deployment.
+    A ReplicaSet resolves to its Deployment only through the pod-template-hash label the
+    Deployment controller sets. A pod nobody controls is ``("Pod", name)``.
+    """
+    meta = pod.get("metadata", {}) or {}
+    refs = meta.get("ownerReferences") or []
+    ref = next((r for r in refs if r.get("controller")), None)
+    if ref is None:
+        return "Pod", meta.get("name", "unknown")
+    kind, name = str(ref.get("kind", "")), str(ref.get("name", ""))
+    if kind == "ReplicaSet":
+        suffix = "-" + str((meta.get("labels") or {}).get("pod-template-hash") or "\0")
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return "Deployment", name[: -len(suffix)]
+    return kind, name
+
+
+def _age_seconds(timestamp: Any, now: datetime) -> float | None:
+    try:
+        return (now - datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))).total_seconds()
+    except (TypeError, ValueError):
+        return None
 
 
 def _waiting_reason(cs: dict[str, Any]) -> str | None:
     return ((cs.get("state") or {}).get("waiting") or {}).get("reason")
-
-
-def _last_terminated_reason(cs: dict[str, Any]) -> str | None:
-    return ((cs.get("lastState") or {}).get("terminated") or {}).get("reason")
 
 
 def _spec_excerpt(spec: dict[str, Any]) -> dict[str, Any]:
@@ -73,16 +98,19 @@ def _spec_excerpt(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _mk(pod: dict[str, Any], reason: str, message: str = "") -> dict[str, Any]:
+def _mk(pod: dict[str, Any], reason: str, message: str = "",
+        container: str = "") -> dict[str, Any]:
     meta = pod.get("metadata", {}) or {}
     spec = pod.get("spec", {}) or {}
     status = pod.get("status", {}) or {}
-    name = meta.get("name", "unknown")
+    owner_kind, workload = pod_owner(pod)
     return {
         "namespace": meta.get("namespace", "default"),
         "kind": "Pod",
-        "name": name,
-        "workload": workload_name(name, "Pod"),
+        "name": meta.get("name", "unknown"),
+        "workload": workload,
+        "owner_kind": owner_kind,
+        "container": container,
         "reason": reason,
         "severity": SEVERITY.get(reason, "medium"),
         "message": message,
@@ -91,60 +119,105 @@ def _mk(pod: dict[str, Any], reason: str, message: str = "") -> dict[str, Any]:
     }
 
 
-def scan_pod(pod: dict[str, Any]) -> list[dict[str, Any]]:
+def scan_pod(pod: dict[str, Any], now: datetime | None = None) -> list[dict[str, Any]]:
     """Return incident-context dicts for everything wrong with this pod."""
+    now = now or datetime.now(timezone.utc)
+    meta = pod.get("metadata", {}) or {}
+    if meta.get("deletionTimestamp"):
+        return []  # already on its way out, e.g. the old replica of a fix we just applied
     incidents: list[dict[str, Any]] = []
     spec = pod.get("spec", {}) or {}
     status = pod.get("status", {}) or {}
     container_statuses = status.get("containerStatuses", []) or []
     containers = spec.get("containers", []) or []
+    by_name = {c.get("name"): c for c in containers}
 
     seen: set[str] = set()
 
-    def add(reason: str, message: str = "") -> None:
+    def add(reason: str, message: str, container: str = "") -> None:
         if reason in seen:
             return
         seen.add(reason)
-        incidents.append(_mk(pod, reason, message))
+        incidents.append(_mk(pod, reason, message, container))
 
     for cs in container_statuses:
+        name = str(cs.get("name") or "")
         waiting = _waiting_reason(cs)
-        terminated = _last_terminated_reason(cs)
+        terminated = (cs.get("state") or {}).get("terminated") or {}
+        last = (cs.get("lastState") or {}).get("terminated") or {}
         restarts = cs.get("restartCount", 0) or 0
 
-        if terminated == "OOMKilled":
-            add("OOMKilled", f"Container {cs.get('name')} was OOMKilled")
-        if waiting in ("ImagePullBackOff", "ErrImagePull"):
-            add(waiting, f"Cannot pull image for {cs.get('name')}")
-        if waiting == "CreateContainerConfigError":
-            add("CreateContainerConfigError", f"Missing config/secret for {cs.get('name')}")
-        if waiting == "CrashLoopBackOff":
-            add("CrashLoopBackOff", f"Container {cs.get('name')} is crash-looping")
-        elif restarts >= HIGH_RESTART_THRESHOLD and "CrashLoopBackOff" not in seen:
-            add("HighRestarts", f"Container {cs.get('name')} restarted {restarts} times")
+        if "OOMKilled" in (terminated.get("reason"), last.get("reason")):
+            # The crash loop / restart count is the *symptom* here. Reporting it separately
+            # would queue a rollback for a container that just needs more memory.
+            add("OOMKilled", f"Container {name} was OOMKilled", name)
+        elif waiting in ("ImagePullBackOff", "ErrImagePull"):
+            # One fault that the kubelet alternates between two names for.
+            add("ImagePullBackOff", f"Cannot pull image for {name}", name)
+        elif waiting == "CreateContainerConfigError":
+            detail = ((cs.get("state") or {}).get("waiting") or {}).get("message") or ""
+            add(waiting, f"Missing config/secret for {name}" + (f": {detail}" if detail else ""),
+                name)
+        elif waiting == "CrashLoopBackOff":
+            add("CrashLoopBackOff", f"Container {name} is crash-looping", name)
+        elif restarts >= HIGH_RESTART_THRESHOLD:
+            age = _age_seconds(last.get("finishedAt"), now)
+            if age is None or age <= RECENT_RESTART_SECONDS:
+                add("HighRestarts", f"Container {name} restarted {restarts} times", name)
+        elif not cs.get("ready", True) and (by_name.get(name) or {}).get("readinessProbe"):
+            started = ((cs.get("state") or {}).get("running") or {}).get("startedAt")
+            age = _age_seconds(started, now)
+            if age is not None and age > PROBE_GRACE_SECONDS:
+                add("ProbeFailure", f"Container {name} is running but its readiness probe "
+                    f"has not passed for {int(age // 60)} min", name)
 
     if status.get("phase") == "Pending":
         for cond in status.get("conditions", []) or []:
             if cond.get("reason") == "Unschedulable":
                 add("Unschedulable", cond.get("message", "Pod is unschedulable"))
 
+    if status.get("phase") in ("Succeeded", "Failed") \
+            or meta.get("namespace") in SYSTEM_NAMESPACES:
+        return incidents  # the advisory checks below do not apply
+
     # Config / cost (advisory; only when no acute runtime fault present)
     if not incidents:
         for c in containers:
-            if not ((c.get("resources") or {}).get("limits") or {}):
-                add("MissingLimits", f"Container {c.get('name')} has no resource limits")
+            if not ((c.get("resources") or {}).get("limits") or {}).get("memory"):
+                name = str(c.get("name") or "")
+                add("MissingLimits", f"Container {name} has no memory limit", name)
                 break
 
-    # Security smells — always reported
+    # Security smells
     for c in containers:
         sec = c.get("securityContext") or {}
-        if sec.get("privileged") is True or sec.get("runAsUser") == 0:
-            add("PrivilegedPod", f"Container {c.get('name')} runs privileged/root")
+        if sec.get("privileged") is True:
+            add("PrivilegedPod", f"Container {c.get('name')} runs privileged",
+                str(c.get("name") or ""))
             break
-    if any(v.get("hostPath") for v in (spec.get("volumes") or [])):
-        add("PrivilegedPod", "Pod mounts a hostPath volume")
+    else:
+        if any(v.get("hostPath") for v in (spec.get("volumes") or [])):
+            add("PrivilegedPod", "Pod mounts a hostPath volume")
 
     return incidents
+
+
+def scan_node(node: dict[str, Any]) -> list[dict[str, Any]]:
+    """Report a node under memory, disk or PID pressure."""
+    name = (node.get("metadata", {}) or {}).get("name", "unknown")
+    active = [c for c in (node.get("status", {}) or {}).get("conditions", []) or []
+              if str(c.get("type", "")).endswith("Pressure") and c.get("status") == "True"]
+    if not active:
+        return []
+    return [{
+        "namespace": "cluster", "kind": "Node", "name": name, "workload": name,
+        "owner_kind": "Node", "reason": "NodePressure", "severity": SEVERITY["NodePressure"],
+        "message": "; ".join(f"{c['type']}: {c.get('message', '')}".rstrip(": ") for c in active),
+        "container_statuses": [], "spec_excerpt": {},
+    }]
+
+
+_MISSING_REQUEST = re.compile(r"missing request for cpu(?: in| on)? container ([a-z0-9\-]+)")
 
 
 def scan_hpa(hpa: dict[str, Any]) -> list[dict[str, Any]]:
@@ -153,7 +226,8 @@ def scan_hpa(hpa: dict[str, Any]) -> list[dict[str, Any]]:
     spec = hpa.get("spec", {}) or {}
     status = hpa.get("status", {}) or {}
     name = meta.get("name", "unknown")
-    target = (spec.get("scaleTargetRef") or {}).get("name") or name
+    ref = spec.get("scaleTargetRef") or {}
+    target = ref.get("name") or name
     min_r, max_r = spec.get("minReplicas"), spec.get("maxReplicas")
 
     message: str | None = None
@@ -167,10 +241,15 @@ def scan_hpa(hpa: dict[str, Any]) -> list[dict[str, Any]]:
         message = "maxReplicas is unset or zero"
     if message is None:
         return []
+    missing = _MISSING_REQUEST.search(message)
     return [
         {
             "namespace": meta.get("namespace", "default"),
             "kind": "HorizontalPodAutoscaler",
+            "owner_kind": str(ref.get("kind") or ""),
+            # Only named when the cause is a missing request: the one HPA fault with a
+            # mechanical fix. Without it the plan stays an inspection for a human.
+            "container": missing.group(1) if missing else "",
             "name": name,
             "workload": target,
             "reason": "HPAMisconfigured",
@@ -196,6 +275,7 @@ def scan_deployment_rollout(deployment: dict[str, Any]) -> list[dict[str, Any]]:
                     "kind": "Deployment",
                     "name": name,
                     "workload": name,
+                    "owner_kind": "Deployment",
                     "reason": "StuckRollout",
                     "severity": SEVERITY["StuckRollout"],
                     "message": cond.get("message", "Rollout exceeded its progress deadline"),

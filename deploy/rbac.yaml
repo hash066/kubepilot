@@ -1,8 +1,10 @@
 # Least-privilege ClusterRole — this IS the action allowlist expressed in RBAC.
-# It grants reads for detection plus exactly the mutating verbs the bounded action
-# compiler can emit (patch / update, and update on the scale subresource). It grants
-# no resource-level wildcard, no secret access, and none of the dangerous verbs
-# (create / delete / deletecollection / exec) the compiler refuses to represent.
+# It grants reads for detection plus `patch`, the only write the bounded action compiler
+# needs, on the four kinds it can target. No wildcard, no Secrets, and none of
+# create / update / delete / exec.
+#
+# What RBAC cannot express is *which fields* a patch touches. That limit (no images,
+# commands, env or volumes) lives in kubepilot/actions.py.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -12,19 +14,25 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "pods/log", "events"]
     verbs: ["get", "list", "watch"]
+  # Detection: node pressure. Usage: size limits from what a container really uses.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get", "list"]
   # Remediation targets — read + the mutating verbs for set_resources / patch /
-  # rollout restart / rollout undo. The strategic-merge patch and rollout edits all
-  # go through "patch"/"update"; nothing here creates or removes objects.
+  # rollout restart / rollout undo, all of which kubectl sends as a patch.
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "daemonsets"]
-    verbs: ["get", "list", "watch", "patch", "update"]
+    verbs: ["get", "list", "watch", "patch"]
   # The `scale` verb writes the scale subresource only.
   - apiGroups: ["apps"]
     resources: ["deployments/scale", "statefulsets/scale"]
-    verbs: ["get", "update", "patch"]
+    verbs: ["get", "patch"]
   # ReplicaSet history is read to support `rollout undo`.
   - apiGroups: ["apps"]
-    resources: ["replicasets"]
+    resources: ["replicasets", "controllerrevisions"]
     verbs: ["get", "list", "watch"]
   # HPA detection + the `patch` verb on autoscalers.
   - apiGroups: ["autoscaling"]

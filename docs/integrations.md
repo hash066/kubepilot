@@ -51,7 +51,7 @@ export KUBEPILOT_WEBHOOK_URL=https://your-endpoint/kubepilot          # generic 
 kubepilot loop --auto
 ```
 
-- **Slack** gets a human line: `[prod-eu-1] ✓ applied: bump-memory-limit on shop/Deployment/cart-api (OOMKilled)`.
+- **Slack** gets a human line: `[prod-eu-1] ✓ applied: bump-memory-limit on shop/Pod/cart-api-7c5d9f8b6d-x2k9p (OOMKilled)`.
 - **Generic** gets the structured event — POST it to PagerDuty Events API, a Lambda, n8n, etc.:
   ```json
   {"event": "remediation_applied", "cluster": "prod-eu-1",
