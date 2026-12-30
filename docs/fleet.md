@@ -8,7 +8,7 @@ open-source; the aggregate view is the product.
 ## How it works
 
 Each KubePilot (CLI or in-cluster pod) *optionally* reports to a control plane
-([`services/control-plane`](../../services/control-plane) in the DevForge monorepo) via
+(a separate service, not in this repo) via
 [`kubepilot/uplink.py`](../kubepilot/uplink.py) — stdlib `urllib`, same defensive pattern as
 the PR exporter: best-effort, never blocks the loop.
 

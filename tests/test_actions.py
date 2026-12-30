@@ -7,9 +7,9 @@ from kubepilot.actions import Action, ActionError, UnsafeCommand
 # ── structured action compilation ─────────────────────────────────────────────
 def test_set_resources_compiles_to_argv():
     a = Action("set_resources", "Deployment", "cart-api", "shop",
-               {"limits": ["memory=192Mi"], "requests": ["memory=160Mi"]})
+               {"container": "cart", "limits": ["memory=192Mi"], "requests": ["memory=160Mi"]})
     argv = a.compile()
-    assert argv == [["kubectl", "-n", "shop", "set", "resources", "deployment/cart-api",
+    assert argv == [["kubectl", "-n", "shop", "set", "resources", "deployment/cart-api", "-c", "cart",
                      "--requests=memory=160Mi", "--limits=memory=192Mi"]]
 
 
@@ -38,7 +38,7 @@ def test_patch_payload_is_a_single_argv_element():
 ])
 def test_validation_rejects(kw):
     base = dict(verb="set_resources", target="Deployment", workload="api", namespace="shop",
-                params={"limits": ["memory=1Gi"]})
+                params={"container": "api", "limits": ["memory=1Gi"]})
     base.update(kw)
     with pytest.raises(ActionError):
         Action(**base).compile()
@@ -46,9 +46,9 @@ def test_validation_rejects(kw):
 
 def test_set_resources_rejects_bad_quantity_and_key():
     with pytest.raises(ActionError):
-        Action("set_resources", "Deployment", "api", "shop", {"limits": ["memory=lots"]}).compile()
+        Action("set_resources", "Deployment", "api", "shop", {"container": "api", "limits": ["memory=lots"]}).compile()
     with pytest.raises(ActionError):
-        Action("set_resources", "Deployment", "api", "shop", {"limits": ["disk=1Gi"]}).compile()
+        Action("set_resources", "Deployment", "api", "shop", {"container": "api", "limits": ["disk=1Gi"]}).compile()
 
 
 # ── legacy command-string vetting (no shell, allowlist) ───────────────────────

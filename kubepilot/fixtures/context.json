@@ -1,0 +1,85 @@
+{
+  "replicasets": [
+    {
+      "metadata": {
+        "name": "payments-api-r6",
+        "namespace": "shop",
+        "annotations": {
+          "deployment.kubernetes.io/revision": "6"
+        },
+        "ownerReferences": [
+          {
+            "kind": "Deployment",
+            "name": "payments-api",
+            "controller": true
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "payments-api-r7",
+        "namespace": "shop",
+        "annotations": {
+          "deployment.kubernetes.io/revision": "7"
+        },
+        "ownerReferences": [
+          {
+            "kind": "Deployment",
+            "name": "payments-api",
+            "controller": true
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "recommender-r2",
+        "namespace": "ml",
+        "annotations": {
+          "deployment.kubernetes.io/revision": "2"
+        },
+        "ownerReferences": [
+          {
+            "kind": "Deployment",
+            "name": "recommender",
+            "controller": true
+          }
+        ]
+      }
+    },
+    {
+      "metadata": {
+        "name": "recommender-r3",
+        "namespace": "ml",
+        "annotations": {
+          "deployment.kubernetes.io/revision": "3"
+        },
+        "ownerReferences": [
+          {
+            "kind": "Deployment",
+            "name": "recommender",
+            "controller": true
+          }
+        ]
+      }
+    }
+  ],
+  "pod_metrics": [
+    {
+      "metadata": {
+        "name": "analytics-worker-77b4c5d6e8-rs44m",
+        "namespace": "data"
+      },
+      "containers": [
+        {
+          "name": "analytics-worker",
+          "usage": {
+            "cpu": "42m",
+            "memory": "190Mi"
+          }
+        }
+      ]
+    }
+  ]
+}

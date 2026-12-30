@@ -8,7 +8,10 @@ data:
     # Auto-apply only low-risk structured actions; medium/high open a PR or queue.
     auto_remediate = true
     auto_max_risk = "low"
-    require_approval_all = false
+    require_approval_all = false      # the kill-switch: takes effect without a restart
+    auto_max_memory = "4Gi"
+    auto_max_attempts = 3
+    protected_namespaces = ["kube-system", "kube-public", "kube-node-lease", "kubepilot-system"]
   config.toml: |
     tenant_id = "in-cluster"
     # Prometheus metrics on :9095/metrics (scraped via the Service + annotations below).

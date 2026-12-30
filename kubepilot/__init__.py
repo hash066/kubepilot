@@ -1,4 +1,4 @@
-"""KubePilot — an AI Kubernetes SRE you run from the terminal.
+"""KubePilot — bounded, auditable Kubernetes remediation from the terminal.
 
 Watches a cluster, detects incidents, diagnoses root cause, maps each to a
 remediation *skill*, and auto-applies low-risk fixes while routing riskier ones

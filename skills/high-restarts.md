@@ -10,10 +10,10 @@ action: restart-workload
 verb: rollout_restart
 target: Deployment
 verify:
-  - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
-  - kubectl -n {namespace} get pods -l app={workload}
+  - kubectl -n {namespace} rollout status {resource} --timeout=120s
+  - kubectl -n {namespace} get {resource}
 rollback:
-  - kubectl -n {namespace} rollout undo deployment/{workload}
+  - kubectl -n {namespace} rollout undo {resource}
 references:
   - https://kubernetes.io/docs/concepts/workloads/controllers/deployment/
   - https://kubernetes.io/docs/tasks/debug/debug-application/debug-running-pod/
@@ -31,7 +31,7 @@ The container is being killed and recreated periodically — often a liveness pr
 - Check whether restarts cluster on a single node (node-level issue) or spread across the workload (app-level issue).
 
 ## Remediation
-KubePilot classifies a rolling restart as LOW risk and may auto-apply it under an approve-only + auto-low-risk policy. `rollout restart` replaces pods gracefully, respecting maxUnavailable, to clear transient or accumulated state without downtime. If the restart count starts climbing again afterward, this is not a transient blip — escalate to root-cause the underlying probe, leak, or dependency.
+KubePilot classifies a rolling restart as LOW risk and may apply it automatically when the last restart was within the hour. `rollout restart` replaces pods gradually, respecting `maxUnavailable`. It only clears transient state, so after `auto_max_attempts` tries in 24 hours (3 by default) KubePilot stops and asks: something is wrong that restarting does not fix.
 
 ## Prevention
 Tune liveness probes so they tolerate brief stalls (adequate `timeoutSeconds`/`failureThreshold`), separate readiness from liveness, fix connection/FD leaks, and alert on restart-rate (`rate(kube_pod_container_status_restarts_total[15m])`) so creeping instability is caught before it becomes a crash loop.

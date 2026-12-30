@@ -1,6 +1,6 @@
 #!/bin/sh
-# Build an in-cluster kubeconfig from the mounted ServiceAccount, seed config/policy from
-# the ConfigMap on first boot, then run kubepilot. kubectl (unlike client-go) has no
+# Build an in-cluster kubeconfig from the mounted ServiceAccount, link config/policy to
+# the ConfigMap, then run kubepilot. kubectl (unlike client-go) has no
 # automatic in-cluster fallback, so we synthesise a kubeconfig from the SA mount.
 set -eu
 
@@ -9,17 +9,19 @@ if [ -f "$SA/token" ] && [ -n "${KUBERNETES_SERVICE_HOST:-}" ]; then
   kubectl config set-cluster incluster \
     --server="https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT:-443}" \
     --certificate-authority="$SA/ca.crt" --embed-certs=true >/dev/null
-  kubectl config set-credentials kubepilot --token="$(cat "$SA/token")" >/dev/null
+  # Point at the file, do not copy the token: the kubelet rotates it, a copy goes stale.
+  kubectl config set users.kubepilot.tokenFile "$SA/token" >/dev/null
   kubectl config set-context incluster --cluster=incluster --user=kubepilot \
     --namespace="$(cat "$SA/namespace" 2>/dev/null || echo default)" >/dev/null
   kubectl config use-context incluster >/dev/null
 fi
 
-# Seed policy.toml / config.toml from the read-only ConfigMap mount, but only if not yet
-# on the state volume — so operator edits to the live files persist across restarts.
+# The ConfigMap is the source of truth for policy and config. Link to it instead of copying:
+# the kubelet refreshes the mounted files and the loop re-reads the policy every pass, so
+# `require_approval_all = true` stops automatic fixes without a restart.
 for f in policy.toml config.toml; do
-  if [ -f "/etc/kubepilot/$f" ] && [ ! -f "${KUBEPILOT_HOME}/$f" ]; then
-    cp "/etc/kubepilot/$f" "${KUBEPILOT_HOME}/$f"
+  if [ -f "/etc/kubepilot/$f" ]; then
+    ln -sfn "/etc/kubepilot/$f" "${KUBEPILOT_HOME}/$f"
   fi
 done
 

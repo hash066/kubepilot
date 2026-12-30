@@ -4,7 +4,7 @@ from kubepilot.policy import APPROVE, AUTO, RemediationPolicy
 # A minimal, valid structured action — its mere presence is what makes a plan
 # eligible for auto-apply under the new policy contract.
 _SPEC = {"verb": "set_resources", "target": "Deployment", "workload": "api",
-         "namespace": "shop", "params": {"limits": ["memory=192Mi"]}}
+         "namespace": "shop", "params": {"container": "api", "limits": ["memory=192Mi"]}}
 
 
 def _plan(risk, auto, *, structured=True, unsafe=False, commands=("kubectl get po",)):

@@ -5,17 +5,16 @@ reasons: [OOMKilled]
 severity: high
 risk: low
 auto: true
-summary: "Raise the container memory limit by 50% (capped) and set a matching request floor."
+summary: "Raise the memory limit of the container that was killed by 50%, up to the policy ceiling."
 action: bump-memory-limit
 verb: set_resources
 target: Deployment
 limits: [memory={new_limit}]
-requests: [memory={new_value}]
 verify:
-  - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
-  - kubectl -n {namespace} get pods -l app={workload}
+  - kubectl -n {namespace} rollout status {resource} --timeout=120s
+  - kubectl -n {namespace} get {resource}
 rollback:
-  - kubectl -n {namespace} rollout undo deployment/{workload}
+  - kubectl -n {namespace} rollout undo {resource}
 references:
   - https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
   - https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource/
@@ -33,7 +32,7 @@ The container's resident working set exceeded its `resources.limits.memory`, so 
 - Check whether usage grows unbounded over time (leak) vs. a steady level just above the limit (under-provisioned).
 
 ## Remediation
-Increase the memory limit by ~50% (bounded by a sane ceiling) and set the request to track it so the scheduler places the pod on a node with headroom. KubePilot classifies this as LOW risk and may auto-apply it under an approve-only + auto-low-risk policy. If usage keeps climbing after the bump, escalate as a suspected leak rather than bumping again.
+KubePilot raises the limit of the container that was killed by 50% and leaves the other containers and the request alone. It classifies this as LOW risk and may apply it automatically, inside two bounds from the policy: the new limit must stay under `auto_max_memory` (4Gi by default), and after `auto_max_attempts` tries in 24 hours (3 by default) it stops and asks, because memory that keeps growing is a leak and not a sizing problem. If the container has no memory limit, the node itself ran out of memory and a human has to decide.
 
 ## Prevention
 Set requests/limits from observed P95 usage, add a memory-based HPA or VPA where appropriate, and alert on `container_memory_working_set_bytes / limit > 0.85` before the kill happens.

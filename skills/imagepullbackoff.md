@@ -5,15 +5,16 @@ reasons: [ImagePullBackOff, ErrImagePull]
 severity: high
 risk: medium
 auto: false
-summary: "Correct the image reference or attach a valid registry pull secret, then roll the workload."
-action: rollback-to-last-pullable
+summary: "Roll back to the previous revision, after a human has checked that it worked."
+action: rollback-to-previous
 verb: rollout_undo
 target: Deployment
+to_revision: "{previous_revision}"
 verify:
-  - kubectl -n {namespace} rollout status deployment/{workload} --timeout=120s
-  - kubectl -n {namespace} get pods -l app={workload}
+  - kubectl -n {namespace} rollout status {resource} --timeout=120s
+  - kubectl -n {namespace} get {resource}
 rollback:
-  - kubectl -n {namespace} rollout undo deployment/{workload}
+  - kubectl -n {namespace} rollout undo {resource}
 references:
   - https://kubernetes.io/docs/concepts/containers/images/
   - https://kubernetes.io/docs/tasks/configure-pod-container/pull-image-private-registry/
@@ -31,7 +32,7 @@ The kubelet cannot obtain the image. Typical causes: a misspelled repository or 
 - For private registries, confirm the secret exists and is linked: `kubectl -n {namespace} get secret` and check the pod spec's `imagePullSecrets`.
 
 ## Remediation
-KubePilot classifies this as MEDIUM risk and requires approval because choosing the correct image/tag is a judgement call. If the tag is wrong, `set image` to a valid, existing reference. If it is an auth failure, create or refresh a `docker-registry` secret and attach it to the workload's service account, then `rollout restart`. Avoid pinning to `:latest`, which makes this class of failure recur silently.
+KubePilot classifies this as MEDIUM risk and requires approval. If an earlier revision exists it proposes rolling back to exactly that one. KubePilot does not know whether that revision ever ran, so check `rollout history` before approving. If this is the first revision there is nothing to go back to, and it says so. To fix forward by hand: correct the tag, or create or refresh the registry secret and attach it to the service account. Avoid `:latest`, which makes this failure recur silently.
 
 ## Prevention
 Pin images to immutable digests or versioned tags, run an admission policy that rejects unknown registries, mirror critical images into a private registry to dodge upstream rate limits, and validate that referenced tags exist in CI before the manifest is applied.

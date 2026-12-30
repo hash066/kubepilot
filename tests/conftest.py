@@ -1,6 +1,6 @@
 import pytest
 
-from kubepilot import colors
+from kubepilot import colors, config, state
 
 
 @pytest.fixture(autouse=True)
@@ -11,4 +11,6 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.delenv("KUBEPILOT_USE_LLM", raising=False)
     monkeypatch.delenv("KUBEPILOT_SKILLS_DIR", raising=False)
     colors.set_enabled(False)
+    config.set_scope("")
+    state.begin(read_only=False)
     yield

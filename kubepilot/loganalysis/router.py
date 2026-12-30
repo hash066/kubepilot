@@ -20,6 +20,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from .scrub import scrub_value
+
 if TYPE_CHECKING:  # avoid importing pydantic-backed schema at module load
     from .schema import LogDiagnosis
 
@@ -78,9 +80,10 @@ class LogRCARouter:
             host = os.environ.get("KUBEPILOT_OLLAMA_HOST", "http://localhost:11434")
             model = os.environ.get("KUBEPILOT_OLLAMA_MODEL", "qwen2.5-coder:1.5b")
             return OllamaLocalProvider(host, model=model)
-        # remote: the future keyless proxy (explicit opt-in only — no dead default).
-        from .remote import DEFAULT_CLOUD_URL, RemoteSLMProvider
-        url = self.api_url or os.environ.get("KUBEPILOT_CLOUD_URL", DEFAULT_CLOUD_URL)
+        from .remote import RemoteSLMProvider
+        url = os.environ.get("KUBEPILOT_CLOUD_URL") or self.api_url
+        if not url:
+            return None
         return RemoteSLMProvider(url, api_key=self.api_key, tenant=self.tenant)
 
     def analyze(self, logs: list[str], incident: dict[str, Any]) -> "LogDiagnosis | None":
@@ -94,6 +97,10 @@ class LogRCARouter:
         if provider is None:
             return None
         try:
-            return provider.analyze(logs, incident)
+            # Scrub here as well as at the call site: this is the one door every provider
+            # sits behind, so no caller can forget. Scrubbing twice is harmless. The lines are
+            # joined first, because a private key spans several of them.
+            lines = scrub_value("\n".join(logs)).split("\n")
+            return provider.analyze(lines, scrub_value(incident))
         except Exception:
             return None  # transport / validation / model failure — never block the loop

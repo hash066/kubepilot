@@ -9,8 +9,8 @@ GitOps PR (if configured) or wait; imperative/unstructured fixes wait for a huma
 
 ```bash
 # 1. Build & push the image (or use your registry / a prebuilt tag).
-docker build -t ghcr.io/hash066/kubepilot:latest .
-docker push   ghcr.io/hash066/kubepilot:latest
+docker build -t ghcr.io/hash066/kubepilot:v0.1.0 .
+docker push   ghcr.io/hash066/kubepilot:v0.1.0
 
 # 2. (optional) Enable the PR path for medium/high-risk fixes.
 kubectl create namespace kubepilot-system
@@ -35,7 +35,7 @@ kubectl -n kubepilot-system logs -f deploy/kubepilot
 | `namespace.yaml` | Namespace `kubepilot-system` | |
 | `serviceaccount.yaml` | ServiceAccount `kubepilot` | the pod's identity |
 | `rbac.yaml` | ClusterRole + binding | **the action allowlist in RBAC form** (see below) |
-| `configmap.yaml` | ConfigMap `kubepilot-config` | seeds `policy.toml` + `config.toml` |
+| `configmap.yaml` | ConfigMap `kubepilot-config` | `policy.toml` + `config.toml`, the source of truth |
 | `pvc.yaml` | PVC `kubepilot-state` | durable state / audit / kubeconfig |
 | `deployment.yaml` | Deployment `kubepilot` | hardened, non-root, read-only rootfs |
 | `secret.example.yaml` | (example only) | template for `kubepilot-secrets` |
@@ -46,12 +46,13 @@ The ClusterRole grants reads for detection plus **only** the mutating verbs the 
 action compiler can emit:
 
 - `pods`, `pods/log`, `events` — get/list/watch (detection + log RCA)
-- `deployments` / `statefulsets` / `daemonsets` — get/list/watch/**patch**/**update**
-- `*/scale` — get/update/patch (the `scale` verb)
-- `replicasets` — get/list/watch (`rollout undo` history)
+- `nodes` and `pods.metrics.k8s.io`: read (node pressure, sizing limits from usage)
+- `deployments` / `statefulsets` / `daemonsets` — get/list/watch/**patch**
+- `deployments/scale` / `statefulsets/scale` — get/**patch** (the `scale` verb)
+- `replicasets` / `controllerrevisions` — get/list/watch (`rollout undo` history)
 - `horizontalpodautoscalers` — get/list/watch/**patch**
 
-No `create`, `delete`, `exec`, `secrets`, or wildcards — the same things the compiler
+No `create`, `update`, `delete`, `exec`, `secrets`, or wildcards — the same things the compiler
 refuses to represent. A test ([`../tests/test_deploy_rbac.py`](../tests/test_deploy_rbac.py))
 keeps the manifest honest.
 
@@ -75,7 +76,12 @@ cluster. KubePilot does not self-merge; a human reviews and merges, and Argo/Flu
 - **Read-only first**: change the Deployment args to `["loop"]` (drop `--auto`) to preview
   without applying, or `["loop","--auto","--no-pr"]` to force the terminal queue.
 - **Policy**: edit `policy.toml` in the ConfigMap (`auto_max_risk`, `require_approval_all`)
-  and restart the pod. The kill-switch `require_approval_all = true` stops all auto-apply.
+  and apply it. The loop re-reads the policy on every pass, so the kill-switch
+  `require_approval_all = true` works without a restart (the kubelet takes up to a minute to
+  refresh the mounted file). `kubepilot policy set` does not work inside the pod: the file is
+  mounted read-only, so that the ConfigMap stays the one place where the policy is decided.
+- **Opt a workload out**: `kubectl -n NAMESPACE annotate --overwrite deployment/NAME kubepilot.dev/auto=false`
+  (or `statefulset/NAME`, `daemonset/NAME`).
 - **Ephemeral / air-gapped**: swap the PVC for an `emptyDir` in `deployment.yaml` (audit
   still streams to stdout); leave `git_repo` unset to run fully offline.
 - **Interval**: the `--interval` arg controls seconds between passes (default 30).

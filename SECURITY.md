@@ -23,89 +23,114 @@ grep -rn "shell=True" kubepilot/      # → no matches
 
 ## 2. Structured remediation, not arbitrary commands
 
-The preferred remediation surface is a **bounded action compiler**
-([`actions.py`](kubepilot/actions.py)). A skill declares a typed action — `verb`, `target`,
-validated params — and KubePilot compiles it to a *fixed* kubectl argv. The verb set is a
-**closed allowlist**:
+A skill declares a typed action (`verb`, `target`, validated params) and the
+[action compiler](kubepilot/actions.py) turns it into a fixed kubectl argv.
 
-| Allowed (structured) | Never representable |
+| Allowed | Not representable |
 | --- | --- |
-| `set_resources`, `rollout_restart`, `rollout_undo`, `scale`, `patch` (strategic-merge) | `delete`, `exec`, `apply -f`, `create`, `run`, `replace`, `edit`, `cp`, `attach`, `port-forward`, `drain`, `cordon`, `taint` |
+| `set_resources`, `rollout_restart`, `rollout_undo`, `scale`, `patch` | `delete`, `exec`, `apply`, `create`, `run`, `replace`, `edit`, `cp`, `attach`, `port-forward`, `drain`, `cordon`, `taint` |
 
-Targets are allowlisted too (Deployment / StatefulSet / DaemonSet / HorizontalPodAutoscaler).
-There is no code path that turns skill input into a destructive verb — it is structurally
-impossible, not merely discouraged.
+Targets are Deployments, StatefulSets, DaemonSets and HorizontalPodAutoscalers. Parameters are
+bounded too:
+
+- `set_resources` must name one container, and quantities must be plausible.
+- `scale` accepts 1 to 1000 replicas. Scaling to zero is an outage, not a fix.
+- `patch` accepts an allowlist of fields: security context (hardened values only), resources
+  and probe timings on exactly one named container, or the replica bounds of an HPA. Images, commands,
+  environment, volumes, service accounts and `$patch` directives are refused.
 
 ## 3. Only the compiler's output may auto-apply
 
-The policy gate ([`policy.py`](kubepilot/policy.py)) enforces one cardinal rule:
+The [policy gate](kubepilot/policy.py) enforces one cardinal rule:
 
 > **A plan is eligible for auto-apply only if it has a validated structured `action_spec`.**
 
-Legacy `commands:` strings, manual runbooks, and LLM-authored fixes **always** route to a
-human — regardless of the `auto`/`risk` they self-report. A malicious skill cannot smuggle a
-raw command into the auto path by setting `auto: true`. Beyond that, auto-apply additionally
-requires `auto: true` and `risk ≤ auto_max_risk` (default `low`), and respects the
-`require_approval_all` kill-switch.
+Command strings, manual runbooks and model-authored fixes always route to a human, whatever
+`auto` or `risk` they claim. On top of that, an automatic fix needs all of: `auto: true`, risk at
+or below `auto_max_risk` (default `low`), a namespace that is not protected, a memory limit under
+`auto_max_memory`, fewer than `auto_max_attempts` automatic attempts on that workload in 24 hours, no
+opt-out annotation, and no Argo CD or Flux ownership. If the workload cannot be read to check the
+last two, the fix waits. The system namespaces and `kubepilot-system` are always protected. `require_approval_all` overrides everything, and the
+loop re-reads it on every pass. A policy file that cannot be parsed counts as
+`require_approval_all = true`.
 
-## 4. Legacy / manual commands are still vetted
+## 4. Approval does not unlock more
 
-Older or third-party skills may carry `commands:` strings (e.g. read-only inspection). Each
-is run through [`actions.safe_kubectl_argv`](kubepilot/actions.py), which requires a plain
-`kubectl` call with an allowlisted, never-forbidden sub-verb. Anything else marks the plan
-`unsafe` and it is refused at execution time. Node-level disruption (`drain`/`cordon`) is
-**not** executable even with approval — it stays documented in skill prose for the operator
-to run by hand after reviewing PodDisruptionBudgets.
+Skills may carry `commands:` strings, and a control plane may propose some. Each goes through
+[`actions.safe_kubectl_argv`](kubepilot/actions.py), also after a human said yes:
 
-## 5. Reconcile guard (no races, idempotent)
+- only `-n`/`--namespace` may come before the verb, so a flag cannot disguise a verb;
+- flags that switch identity, cluster or input (`--as`, `--token`, `--context`, `--kubeconfig`,
+  `-f`, `--raw`) are refused;
+- Secrets can be listed and described, but not printed;
+- a command that changes something must be one of the five actions above, on the same kinds,
+  with the same parameter checks, and it must name its namespace.
 
-Before mutating a live workload, KubePilot fetches its current state
-([`remediator._reconcile_guard`](kubepilot/remediator.py)) and:
+One command that does not pass stops the whole plan.
 
-- **defers** if the workload is mid-rollout (`observedGeneration` behind `generation`, or
-  replicas not converged) — no fixing a workload that is already changing;
-- **short-circuits** if the workload already matches the desired state — no churn on repeat
-  loop passes.
+## 5. The right target, in the right state
 
-## 6. The model never sees secrets, and never blocks the loop
+- The target is the controller in the pod's owner references. It is never derived from the pod
+  name. A pod whose owner is unknown, or is a Job or a custom controller, is never changed.
+- Before a change, KubePilot re-reads the live object, for a playbook's action and for an approved
+  command alike. A rollout in progress defers the fix, an object already in the desired state is
+  left alone, and one that cannot be read is not touched.
+- A workload gets at most one change per pass. Rolling a Deployment back names the revision, so
+  repeating it does not toggle, and `kubepilot rollback` undoes a recorded change once.
+- A change to a workload is recorded as applied only if the rollout then completes, also when the
+  plan came without a check of its own. New bounds on an HPA have no rollout; there, a fault that
+  is still present on the next scan reopens the incident.
 
-Tier-two log analysis ([`loganalysis/`](kubepilot/loganalysis/)) is the only place a language
-model is used, and only for *opaque* application crashes (`CrashLoopBackOff`, `HighRestarts`,
-or unmatched reasons). Structured failures are resolved deterministically and never reach a
-model. Before any log line leaves the machine
-([`loganalysis/scrub.py`](kubepilot/loganalysis/scrub.py)):
+## 6. What a model sees, and what it can do
 
-- it is **capped** to the last ~100 error lines (no raw multi-MB dumps);
-- INFO/DEBUG noise is dropped;
-- JWTs, `password=`/`token=` assignments, bearer tokens, connection-string credentials, and
-  IPv4/IPv6 addresses are **redacted**.
+No model is configured by default. There are two optional ones, both asked only about application
+crashes (`CrashLoopBackOff`, `HighRestarts`) and faults without a playbook:
 
-Provider calls are wrapped so any failure (no `[llm]` extra, unreachable endpoint, invalid
-output) degrades to "no log diagnosis" — the deterministic plan is never blocked.
+- **Log analysis** ([`loganalysis/`](kubepilot/loganalysis/)) returns a reason, a confidence and
+  a culprit. It is text shown next to the plan and has no way to express an action.
+- **A control plane** you point `api_url` at may also propose commands. They are vetted as in
+  section 4 and always wait for a human.
 
-## 7. Least privilege & audit
+Text is scrubbed before it leaves the machine, once by the caller and again at the single point
+all log providers sit behind ([`scrub.py`](kubepilot/loganalysis/scrub.py)): private keys,
+passwords and tokens in `KEY=value`, JSON and flag form, authorization and cookie headers,
+credentials in URLs, common provider key formats, long random strings, e-mail and IP addresses.
 
-KubePilot acts through your existing kubectl context; grant it only the RBAC verbs the skills
-you enable actually need — never cluster-admin. Every detection, diagnosis, applied command,
-and approval (`policy:auto` vs `human`) is appended to `~/.kubepilot/audit.jsonl`.
+**This is pattern matching, not a guarantee.** A password logged as an ordinary word with nothing
+around it looks like any other word. If log lines may not leave the cluster, use `ollama` or keep
+the default, `off`.
+
+Logs are also untrusted input. A log line that says "ignore your instructions" can at worst
+produce a misleading explanation. Control characters are stripped before it is printed.
+
+## 7. Audit
+
+Decisions and changes are appended to `~/.kubepilot/audit.jsonl`: what was held and why, what was
+run, who approved it (`policy:auto` or `human`), and the result. Each entry contains the SHA-256
+of the previous one, so `kubepilot audit --verify` detects edits, deletions and reordering. It
+cannot detect that the newest entries were cut off, or a full rewrite by someone who can write
+the file. Shipping the pod's stdout to a separate log store covers both.
 
 ## 8. In-cluster deployment
 
-Run unattended, KubePilot is a single-replica Deployment ([`deploy/`](deploy/)) with a
-deliberately small attack surface:
+- **RBAC** ([`deploy/rbac.yaml`](deploy/rbac.yaml)): reads for detection, plus `patch` on the four
+  kinds and the scale subresource. No `create`, `update`, `delete`, `exec`, Secrets or wildcards.
+  A unit test keeps the manifest that way and the end-to-end test asks the API server.
+- **Pod**: non-root, read-only root filesystem, no privilege escalation, all capabilities dropped,
+  `RuntimeDefault` seccomp.
+- **Credentials**: the kubeconfig points at the mounted ServiceAccount token, which the kubelet
+  rotates.
 
-- **The ClusterRole is the action allowlist in RBAC form**
-  ([`deploy/rbac.yaml`](deploy/rbac.yaml)) — reads for detection plus exactly the `patch` /
-  `update` verbs the compiler emits (and `update` on the `scale` subresource). It grants no
-  `create` / `delete` / `deletecollection` / `exec`, no `secrets`, and no resource wildcard.
-  This is enforced by a test ([`tests/test_deploy_rbac.py`](tests/test_deploy_rbac.py)) so the
-  manifest cannot silently drift to over-grant.
-- **Hardened pod**: `runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation:
-  false`, all Linux capabilities dropped, `RuntimeDefault` seccomp.
-- **kubeconfig** is synthesised at boot from the mounted ServiceAccount token; the pod has
-  exactly the SA's RBAC and nothing more.
-- **Audit to stdout**: with `KUBEPILOT_LOG_JSON=1`, every audit record is also emitted as a
-  JSON line to the pod log, so `kubectl logs` / your log pipeline is a tamper-evident trail.
+## Known limits
+
+- RBAC cannot restrict which fields a `patch` changes. Someone who takes over the pod or its
+  token can patch any Deployment, including its image. To narrow that, replace the ClusterRole
+  with Roles in the namespaces you want managed, or add an admission policy for this identity.
+- Someone who can change the skills directory or the policy can widen what is automatic, within
+  the five actions. Protect both like deployment manifests.
+- A rolling restart or a new limit is a real change to a running workload. "Low risk" means small
+  and reversible, not free.
+- Usage-based limits rely on current usage, not on a historical peak.
 
 ## 9. The GitOps PR token
 

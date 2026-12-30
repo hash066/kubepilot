@@ -5,15 +5,16 @@ reasons: [StuckRollout]
 severity: high
 risk: medium
 auto: false
-summary: "Roll the deployment back to the last healthy revision after ProgressDeadlineExceeded."
-action: rollback-deployment
+summary: "Roll back to the previous revision after ProgressDeadlineExceeded."
+action: rollback-to-previous
 verb: rollout_undo
 target: Deployment
+to_revision: "{previous_revision}"
 verify:
-  - kubectl -n {namespace} rollout status deployment/{workload} --timeout=180s
-  - kubectl -n {namespace} get pods -l app={workload}
+  - kubectl -n {namespace} rollout status {resource} --timeout=180s
+  - kubectl -n {namespace} get {resource}
 rollback:
-  - kubectl -n {namespace} rollout undo deployment/{workload}
+  - kubectl -n {namespace} rollout undo {resource}
 references:
   - https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#deployment-status
   - https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#rolling-back-a-deployment

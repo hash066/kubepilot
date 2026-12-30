@@ -20,8 +20,10 @@ Design constraints (preserve the moat):
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -123,12 +125,19 @@ def open_pr(
     degrades to the approval queue rather than failing the remediation loop.
     """
     try:
+        existing_pr = _open_pull(repo, base, branch, token, timeout)
+        if existing_pr:
+            return existing_pr
         ref = _request("GET", f"{_API}/repos/{repo}/git/ref/heads/{base}", token, timeout=timeout)
         base_sha = ((ref or {}).get("object") or {}).get("sha")
         if not base_sha:
             return None
-        _request("POST", f"{_API}/repos/{repo}/git/refs", token, timeout=timeout,
-                 data={"ref": f"refs/heads/{branch}", "sha": base_sha})
+        try:
+            _request("POST", f"{_API}/repos/{repo}/git/refs", token, timeout=timeout,
+                     data={"ref": f"refs/heads/{branch}", "sha": base_sha})
+        except urllib.error.HTTPError as exc:
+            if exc.code != 422:  # 422 = the branch is left over from an interrupted attempt
+                raise
         for path, content in files.items():
             payload: dict[str, Any] = {
                 "message": title,
@@ -163,7 +172,9 @@ def propose_fix(
         verb = action_spec.get("verb", "?")
         return INELIGIBLE, f"'{verb}' is imperative — apply via the approval queue"
     path, text = rendered
-    branch = f"kubepilot/{incident.get('id', 'fix')}"
+    # Same fix, same branch: a retry finds the pull request that is already open.
+    digest = hashlib.sha256(f"{path}\n{text}".encode()).hexdigest()[:8]
+    branch = f"kubepilot/{incident.get('id', 'fix')}-{digest}"
     title = (f"kubepilot: {plan.get('action', 'remediation')} for "
              f"{incident.get('namespace')}/{incident.get('name')}")
     if sim:
@@ -194,6 +205,14 @@ def _pr_body(incident: dict[str, Any], plan: dict[str, Any], path: str) -> str:
     if plan.get("verify"):
         lines += ["", "**Verify after merge:**", "```", *plan["verify"], "```"]
     return "\n".join(lines)
+
+
+def _open_pull(repo: str, base: str, branch: str, token: str, timeout: int) -> str | None:
+    """URL of the open pull request from ``branch`` into ``base``, if there is one."""
+    head = urllib.parse.quote(f"{repo.split('/')[0]}:{branch}")
+    query = f"state=open&head={head}&base={urllib.parse.quote(base, safe='')}"
+    pulls = _request("GET", f"{_API}/repos/{repo}/pulls?{query}", token, timeout=timeout)
+    return pulls[0].get("html_url") if isinstance(pulls, list) and pulls else None
 
 
 def _file_sha(repo: str, path: str, branch: str, token: str, timeout: int) -> str | None:

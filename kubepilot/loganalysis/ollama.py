@@ -7,8 +7,6 @@ stack trace into a structured reason.
 
 We ask Ollama for JSON output (``format: "json"``) and validate it through the same
 strict :class:`LogDiagnosis` as the remote path, so both providers are interchangeable.
-
-NOTE: scaffold. The prompt and model are placeholders to be tuned against the eval set.
 """
 
 from __future__ import annotations
@@ -52,7 +50,6 @@ class OllamaLocalProvider(LogAnalyzer):
             f"{self.host}/api/generate", data=body, method="POST",
             headers={"Content-Type": "application/json"},
         )
-        # TODO(model): tune prompt + pick the production model against the held-out eval set.
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310 (localhost)
             outer = json.loads(resp.read().decode())
         inner = json.loads(outer.get("response", "{}"))

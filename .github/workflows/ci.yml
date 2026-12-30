@@ -5,12 +5,15 @@ on:
     branches: [master, main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,3 +28,26 @@ jobs:
       - name: Security invariant — no shell execution
         run: |
           ! grep -rn "shell=True" kubepilot/
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        run: pip install build twine && python -m build && twine check --strict dist/*
+      - name: The installed wheel works outside the repo, with no dependencies
+        run: |
+          python -m venv /tmp/clean && /tmp/clean/bin/pip install --no-deps dist/*.whl
+          cd /tmp && /tmp/clean/bin/kubepilot demo
+          test "$(/tmp/clean/bin/kubepilot skills list --json | grep -c '"name"')" = 14
+
+  # Breaks a real cluster and checks what KubePilot fixed and what it left alone.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./deploy/smoke-test.sh
