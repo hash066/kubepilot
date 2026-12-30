@@ -37,6 +37,8 @@ HIGH_RESTART_THRESHOLD = 5
 RECENT_RESTART_SECONDS = 3600
 # A container that crashed this recently, and not for the first time, is still looping.
 CRASH_WINDOW_SECONDS = 60
+# The kubelet forgets a container's back-off after a run this long, and so do we.
+BACKOFF_RESET_SECONDS = 600
 # A pod gets this long to become ready before an unready probe counts as a fault.
 PROBE_GRACE_SECONDS = 120
 
@@ -71,6 +73,12 @@ def _age_seconds(timestamp: Any, now: datetime) -> float | None:
         return (now - datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))).total_seconds()
     except (TypeError, ValueError):
         return None
+
+
+def _within(timestamp: Any, seconds: float, now: datetime) -> bool:
+    """True if this happened at most ``seconds`` ago. An unknown time does not count."""
+    age = _age_seconds(timestamp, now)
+    return age is not None and age <= seconds
 
 
 def _waiting_reason(cs: dict[str, Any]) -> str | None:
@@ -126,14 +134,21 @@ def _crash_looping(cs: dict[str, Any], spec: dict[str, Any], now: datetime) -> b
 
     The kubelet can leave the container shown as `terminated` for much of the back-off, and
     each restart is briefly `running`. Going by the waiting reason alone misses those."""
-    if spec.get("restartPolicy", "Always") != "Always" or (cs.get("restartCount") or 0) < 2:
+    policy = spec.get("restartPolicy", "Always")
+    if policy == "Never" or (cs.get("restartCount") or 0) < 2:
         return False
     state = cs.get("state") or {}
-    if state.get("terminated"):
-        return True
-    last = (cs.get("lastState") or {}).get("terminated") or {}
-    age = _age_seconds(last.get("finishedAt"), now)
-    return bool(state.get("running")) and age is not None and age <= CRASH_WINDOW_SECONDS
+    run = state.get("terminated") or {}
+    if not run:
+        run = (cs.get("lastState") or {}).get("terminated") or {}
+        age = _age_seconds(run.get("finishedAt"), now)
+        if not state.get("running") or age is None or age > CRASH_WINDOW_SECONDS:
+            return False
+    if policy == "OnFailure" and not run.get("exitCode"):
+        return False  # it finished its work
+    # Restarts can be old. It is a loop only if this last run was short.
+    start, end = (_age_seconds(run.get(k), now) for k in ("startedAt", "finishedAt"))
+    return start is not None and end is not None and start - end <= BACKOFF_RESET_SECONDS
 
 
 def scan_pod(pod: dict[str, Any], now: datetime | None = None) -> list[dict[str, Any]]:
@@ -149,12 +164,12 @@ def scan_pod(pod: dict[str, Any], now: datetime | None = None) -> list[dict[str,
     containers = spec.get("containers", []) or []
     by_name = {c.get("name"): c for c in containers}
 
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
 
     def add(reason: str, message: str, container: str = "") -> None:
-        if reason in seen:
+        if (reason, container) in seen:
             return
-        seen.add(reason)
+        seen.add((reason, container))
         incidents.append(_mk(pod, reason, message, container))
 
     for cs in container_statuses:
@@ -177,14 +192,16 @@ def scan_pod(pod: dict[str, Any], now: datetime | None = None) -> list[dict[str,
                 name)
         elif waiting == "CrashLoopBackOff" or _crash_looping(cs, spec, now):
             add("CrashLoopBackOff", f"Container {name} is crash-looping", name)
-        elif restarts >= HIGH_RESTART_THRESHOLD:
-            age = _age_seconds(last.get("finishedAt"), now)
-            if age is None or age <= RECENT_RESTART_SECONDS:
-                add("HighRestarts", f"Container {name} restarted {restarts} times", name)
-        elif not cs.get("ready", True) and (by_name.get(name) or {}).get("readinessProbe"):
+        elif restarts >= HIGH_RESTART_THRESHOLD and _within(
+                last.get("finishedAt"), RECENT_RESTART_SECONDS, now):
+            add("HighRestarts", f"Container {name} restarted {restarts} times", name)
+        elif (not cs.get("ready", True) and cs.get("started") is not False
+              and (by_name.get(name) or {}).get("readinessProbe")):
+            # `started: false` means a startup probe is still holding the readiness probe back.
             started = ((cs.get("state") or {}).get("running") or {}).get("startedAt")
             age = _age_seconds(started, now)
-            if age is not None and age > PROBE_GRACE_SECONDS:
+            delay = by_name[name]["readinessProbe"].get("initialDelaySeconds") or 0
+            if age is not None and age > PROBE_GRACE_SECONDS + delay:
                 add("ProbeFailure", f"Container {name} is running but its readiness probe "
                     f"has not passed for {int(age // 60)} min", name)
 
@@ -213,7 +230,14 @@ def scan_pod(pod: dict[str, Any], now: datetime | None = None) -> list[dict[str,
                 str(c.get("name") or ""))
             break
     else:
-        if any(v.get("hostPath") for v in (spec.get("volumes") or [])):
+        # Reported without naming a container: turning off privileged mode would not change
+        # either of these, so there is no patch to propose.
+        pod_uid = (spec.get("securityContext") or {}).get("runAsUser")
+        root = [c.get("name") for c in containers
+                if (c.get("securityContext") or {}).get("runAsUser", pod_uid) == 0]
+        if root:
+            add("PrivilegedPod", f"Container {root[0]} is set to run as root (UID 0)")
+        elif any(v.get("hostPath") for v in (spec.get("volumes") or [])):
             add("PrivilegedPod", "Pod mounts a hostPath volume")
 
     return incidents

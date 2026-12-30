@@ -10,15 +10,18 @@ First release. Changes since the early previews on `master`:
 - Only the container at fault is resized, not every container in the pod.
 - Memory quantities such as `1.5Gi`, `512M` and plain bytes are read correctly.
 - "Healed" requires a completed rollout. Deferred and inspection-only runs are reported as such.
-- Rollbacks name a revision, so approving one twice cannot bring the broken version back.
+- Rolling back a Deployment names a revision, so approving it twice cannot bring the broken version back.
+- A scan that could not read a resource no longer marks its incidents as resolved.
+- `run --dry-run` stores nothing, reports nothing and never opens a pull request.
 - Editing the policy ConfigMap takes effect; the first copy used to win forever.
 - `kubepilot demo` no longer erases the real incident history and audit trail.
 
 **Security**
-- Patches are limited to an allowlist of hardening fields.
-- Command strings: only `-n` and `--context` may precede the verb, identity and cluster flags are refused, Secret contents cannot be printed, and mutations must be one of the five structured actions.
+- Patches are limited to an allowlist of fields on one container; security fields accept only hardened values.
+- Command strings: only `-n` may precede the verb, identity and cluster flags are refused, Secret contents cannot be printed, and mutations must be one of the five structured actions.
 - Log scrubbing covers prefixed names (`DB_PASSWORD`), JSON, authorization headers, private keys and provider key formats.
-- An unreadable policy file switches automation off.
+- An unreadable policy file switches automation off, and system namespaces cannot be unprotected.
+- Workloads whose opt-out or GitOps ownership cannot be read are not changed automatically.
 - RBAC no longer grants `update`.
 - The `remote` log provider has no default address.
 

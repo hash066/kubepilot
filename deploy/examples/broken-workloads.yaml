@@ -9,7 +9,8 @@
 #   too-big            asks for more memory than any node has  → waits
 #   bad-hpa            autoscaler that cannot read metrics     → waits
 #
-#   shop / shop-db     a Deployment and a StatefulSet with confusable names
+#   shop / shop-db     a Deployment and a StatefulSet with confusable names. shop-db has no
+#                      memory limit and is annotated kubepilot.dev/auto=false: seen, not changed
 #   with-sidecar       a 2Gi app next to a sidecar without a limit
 #
 # Clean up:  kubectl delete namespace kubepilot-demo
@@ -144,7 +145,10 @@ spec:
 ---
 apiVersion: apps/v1
 kind: StatefulSet
-metadata: { name: shop-db, namespace: kubepilot-demo }
+metadata:
+  name: shop-db
+  namespace: kubepilot-demo
+  annotations: { kubepilot.dev/auto: "false" }
 spec:
   serviceName: shop-db
   replicas: 1

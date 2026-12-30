@@ -20,8 +20,8 @@ The frontmatter is read by a deliberately simple parser. Every skill declares th
 | `auto` | scalar | `true` \| `false` — eligible for auto-remediation. |
 | `summary` | quoted scalar | One line describing the fix. |
 | `action` | scalar | Short kebab action id, e.g. `bump-memory-limit`. |
-| `verify` | block list | Read-only commands that confirm the fix worked. |
-| `rollback` | block list | Commands that undo the fix. |
+| `verify` | block list | Read-only commands that confirm the fix worked. Without a `rollout status` among them, KubePilot adds one. In a manual skill they are shown, not run. |
+| `rollback` | block list | Commands that undo the fix. For a Deployment, KubePilot adds the revision that was live before the change. |
 | `references` | block list | Official kubernetes.io (or relevant) doc URLs. |
 
 Then **one** remediation surface — prefer the structured form:
@@ -31,7 +31,7 @@ Then **one** remediation surface — prefer the structured form:
 | Key | Form | Meaning |
 | --- | --- | --- |
 | `verb` | scalar | One of `set_resources`, `rollout_restart`, `rollout_undo`, `scale`, `patch`. |
-| `target` | scalar | `Deployment` means "the workload that owns the pod", whichever of the three kinds it is. `HorizontalPodAutoscaler` targets the autoscaler. |
+| `target` | scalar | `Deployment` means "the workload that owns the pod", whichever of the three kinds it is. `StatefulSet`, `DaemonSet` and `HorizontalPodAutoscaler` name that kind explicitly and act on the object the finding is about. |
 | `requests` / `limits` | inline list | For `set_resources`: `[cpu=100m, memory=128Mi]` (templated). |
 | `replicas` | scalar | For `scale`. |
 | `to_revision` | scalar | Optional, for `rollout_undo`. |
@@ -48,8 +48,9 @@ and friends are not representable. **Only a structured action is ever eligible f
 | `commands` | block list | Templated `kubectl` strings, for inspection-only or human-run runbooks. |
 
 Each `commands` string is vetted at runtime: it must be a plain `kubectl` call with an allowlisted
-read verb (`get`/`describe`/`logs`/`top`/`rollout status`), or a write that is one of the five
-structured actions. It is executed as argv, never through a shell. A skill that carries only `commands` (no `verb`) **never**
+read verb (`get`, `describe`, `logs`, `top`, `explain`, `version`, `api-resources`, `rollout status`,
+`rollout history`), or a write that is one of the five
+structured actions and names its namespace. It is executed as argv, never through a shell. A skill that carries only `commands` (no `verb`) **never**
 auto-applies, regardless of its `auto`/`risk` — it always routes to a human.
 
 ### Allowed value forms
@@ -84,9 +85,10 @@ at remediation time. Leave them literal in the skill file:
 | `{workload}` | The Deployment/StatefulSet/DaemonSet name (or node name for node-scoped skills). |
 | `{resource}` | The owning workload as kubectl wants it, e.g. `statefulset/db`. |
 | `{pod}` | The affected pod name. |
+| `{name}` | The object the finding is about: the pod, or the HPA, Deployment or node. |
 | `{container}` | The affected container name. |
 | `{new_limit}` | The current memory limit of that container plus 50%. |
-| `{cpu_request}`, `{memory_request}`, `{memory_limit}` | Values sized from observed usage. |
+| `{cpu_request}`, `{memory_request}`, `{memory_limit}` | Sized from observed usage if metrics-server has it, never below what is already set. Without usage data: 100m, 128Mi and 512Mi, or the existing value. |
 | `{previous_revision}` | The Deployment revision a rollback restores. |
 
 ## Autonomy and risk model

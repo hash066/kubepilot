@@ -66,11 +66,13 @@ def test_audit_records_remediations(capsys):
 def test_rollback_reverts_and_reopens(capsys):
     main(["fix", "--sim", "--yes", "--auto"])
     capsys.readouterr()
-    rec = next((i for i in state.all_incidents() if i.get("plan", {}).get("rollback")), None)
+    rec = next((i for i in state.all_incidents() if i.get("undo")), None)
     assert rec is not None, "expected a remediated incident with rollback steps"
     assert main(["rollback", "--sim", rec["id"], "--yes"]) == 0
     assert "rolled back" in capsys.readouterr().out
     assert state.get(rec["id"])["status"] == "open"
+    # One change, one rollback: doing it again would undo something else.
+    assert main(["rollback", "--sim", rec["id"], "--yes"]) == 1
 
 
 def test_rollback_unknown_incident_errors(capsys):

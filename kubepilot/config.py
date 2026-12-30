@@ -7,6 +7,7 @@ deterministic skills engine.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import sys
@@ -25,47 +26,95 @@ def home_dir() -> Path:
     return base
 
 
+if os.name == "nt":  # pragma: no cover - exercised on Windows only
+    import msvcrt
+
+    def _try_lock(fd: int) -> bool:
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+
+    def _unlock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _try_lock(fd: int) -> bool:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
 @contextmanager
 def locked(path: Path) -> Iterator[None]:
     """Serialise writers of ``path`` (in-cluster, the loop and an exec'd `fix` overlap).
 
-    A lock file rather than fcntl/msvcrt, so it behaves the same on every platform. One left
-    behind by a killed process is taken over after ten seconds."""
-    lock = path.with_name(path.name + ".lock")
-    while True:
-        try:
-            os.close(os.open(lock, os.O_CREAT | os.O_EXCL))
-            break
-        except (FileExistsError, PermissionError):  # Windows reports a lock in deletion as EPERM
-            try:
-                if time.time() - lock.stat().st_mtime > 10:
-                    lock.unlink(missing_ok=True)
-            except OSError:
-                if not os.access(path.parent, os.W_OK):
-                    raise
-            time.sleep(0.02)
-    try:
+    An operating-system lock: it is released when its owner dies, however it dies, and it can
+    never be taken from an owner that is merely slow."""
+    if _read_only:  # nothing will be written
         yield
+        return
+    fd = os.open(path.with_name(path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        while not _try_lock(fd):
+            time.sleep(0.02)
+        try:
+            yield
+        finally:
+            _unlock(fd)
     finally:
-        lock.unlink(missing_ok=True)
+        os.close(fd)
 
 
 _scope = ""
+_simulated = False
+_read_only = False
 
 
-def set_scope(scope: str) -> None:
-    """Choose whose incidents this run works on: ``"sim"`` or a kubeconfig context."""
-    global _scope
-    _scope = scope
+def set_scope(scope: str, *, simulated: bool = False) -> None:
+    """Choose whose incidents this run works on: a kubeconfig context, or the simulator."""
+    global _scope, _simulated
+    _scope, _simulated = scope, simulated
 
 
 def scope() -> str:
     return _scope
 
 
+def simulated() -> bool:
+    return _simulated
+
+
+def set_read_only(value: bool) -> None:
+    """A dry run decides everything and stores nothing, not even its own incident list."""
+    global _read_only
+    _read_only = value
+
+
+def read_only() -> bool:
+    return _read_only
+
+
 def scope_dir() -> Path:
-    """Per-cluster state, so staging, production and the simulator never mix."""
-    path = home_dir() / "clusters" / (re.sub(r"[^A-Za-z0-9_.\-]", "_", _scope).lstrip(".") or "default")
+    """Per-cluster state, so staging, production and the simulator never mix.
+
+    The hash keeps apart contexts that look alike once made filename-safe (`a/b` and `a:b`),
+    and a context that happens to be called `sim`."""
+    if _simulated:
+        name = "sim"
+    else:
+        readable = re.sub(r"[^A-Za-z0-9_.\-]", "_", _scope).lstrip(".")[:60] or "default"
+        name = f"{readable}-{hashlib.sha256(_scope.encode()).hexdigest()[:8]}"
+    path = home_dir() / "clusters" / name
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -136,7 +185,7 @@ class Config:
                 cfg.llm_model = str(data.get("llm_model", cfg.llm_model))
                 cfg.cluster_id = str(data.get("cluster_id", cfg.cluster_id))
                 cfg.metrics_port = int(data.get("metrics_port", cfg.metrics_port))
-            except (OSError, ValueError, TypeError) as exc:
+            except (OSError, ValueError, TypeError, OverflowError) as exc:
                 print(f"warning: {toml_path} is invalid, using defaults ({exc})", file=sys.stderr)
         cfg.api_url = os.environ.get("KUBEPILOT_API_URL", cfg.api_url)
         cfg.api_key = os.environ.get("KUBEPILOT_API_KEY", cfg.api_key)

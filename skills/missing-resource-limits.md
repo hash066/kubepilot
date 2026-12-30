@@ -22,14 +22,14 @@ references:
 ---
 
 ## Symptoms
-The workload's containers declare no `resources.requests` or `resources.limits`. Pods land in the `BestEffort` QoS class, are first to be evicted under node pressure, and can starve neighbours of CPU/memory because the scheduler treats their request as zero.
+At least one container has no `resources.limits.memory`. It may have requests, or a CPU limit, or nothing at all. Its memory use is bounded only by the node, so one leak can push neighbours out. If the pod declares no resources whatsoever it is also in the `BestEffort` QoS class and among the first to be evicted.
 
 ## Root cause
-The manifest simply omits the `resources` block. Without requests the scheduler cannot bin-pack accurately (it assumes the pod needs nothing), and without limits a single container can consume an entire node. This is a configuration-hygiene gap rather than a runtime failure.
+The manifest omits the memory limit, and sometimes the whole `resources` block. Without a limit a single container can consume an entire node. Without requests the scheduler also cannot bin-pack accurately, because it assumes the pod needs nothing. This is a configuration-hygiene gap rather than a runtime failure.
 
 ## Diagnosis
-- `kubectl -n {namespace} get pod {pod} -o jsonpath='{.status.qosClass}'` returns `BestEffort` when nothing is set.
-- `kubectl -n {namespace} describe pod {pod}` shows empty `Requests`/`Limits`.
+- `kubectl -n {namespace} get pod {pod} -o jsonpath='{.status.qosClass}'` returns `Burstable` when only some values are set and `BestEffort` when none are.
+- `kubectl -n {namespace} describe pod {pod}` shows which container has no memory under `Limits`.
 - Sample real usage with `kubectl top pod {pod}` to pick defaults that reflect actual consumption.
 
 ## Remediation

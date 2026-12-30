@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import config
+from . import cluster, config
 from .models import Incident
 
 
@@ -21,7 +22,20 @@ def _path() -> Path:
     return config.scope_dir() / "incidents.json"
 
 
+# What a dry run would have stored. It has to see its own bookkeeping to decide correctly.
+_preview: dict[str, dict[str, Any]] | None = None
+
+
+def begin(read_only: bool) -> None:
+    """Start a command: with ``read_only``, changes stay in this process."""
+    global _preview
+    config.set_read_only(read_only)
+    _preview = None
+
+
 def _load_raw() -> dict[str, dict[str, Any]]:
+    if config.read_only() and _preview is not None:
+        return _preview
     path = _path()
     if not path.is_file():
         return {}
@@ -33,10 +47,19 @@ def _load_raw() -> dict[str, dict[str, Any]]:
 
 
 def _save_raw(data: dict[str, dict[str, Any]]) -> None:
-    # Replace atomically: a pod killed mid-write must not lose the incident history.
-    tmp = _path().with_suffix(".tmp")
+    global _preview
+    if config.read_only():
+        _preview = data
+    else:
+        _replace(_path(), data)
+
+
+def _replace(path: Path, data: Any) -> None:
+    """Write atomically: a pod killed mid-write must not lose the history, and a reader must
+    never see half a file."""
+    tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, _path())
+    os.replace(tmp, path)
 
 
 def upsert(incident: Incident, plan: dict[str, Any] | None = None) -> None:
@@ -49,6 +72,8 @@ def upsert(incident: Incident, plan: dict[str, Any] | None = None) -> None:
             record["plan"] = plan
         elif "plan" in existing:
             record["plan"] = existing["plan"]
+        if "undo" in existing:
+            record["undo"] = existing["undo"]
         # Preserve terminal/in-flight states across re-scans: a fresh scan always reports a
         # still-broken workload as "open", but if we already resolved it, are mid-remediation,
         # or have a PR in flight, keep that — otherwise the loop would re-act (e.g. open a
@@ -61,12 +86,19 @@ def upsert(incident: Incident, plan: dict[str, Any] | None = None) -> None:
         _save_raw(data)
 
 
-def sync(incidents: list[Incident], *, namespace: str | None, live: bool) -> None:
+# Which listing an incident kind comes from. Pods are not here: a scan that cannot list them
+# fails as a whole.
+_SOURCES = {"Deployment": cluster.WORKLOADS, "HorizontalPodAutoscaler": "hpa", "Node": "nodes"}
+
+
+def sync(incidents: list[Incident], *, namespace: str | None, live: bool,
+         unread: Iterable[str] = ()) -> None:
     """Fold a scan into the store. The cluster, not our memory, decides what is fixed.
 
     On a live cluster a fault that is still there is open again even if we once marked it
-    resolved, and one that is gone is resolved no matter who fixed it. The simulator's
-    fixtures never change, so there a simulated fix has to stick."""
+    resolved, and one that is gone is resolved no matter who fixed it. Except when its source
+    is in ``unread``: not being able to look is not proof of health. The simulator's fixtures
+    never change, so there a simulated fix has to stick."""
     if live:
         current = {i.id for i in incidents}
         with config.locked(_path()):
@@ -75,7 +107,9 @@ def sync(incidents: list[Incident], *, namespace: str | None, live: bool) -> Non
                 in_scope = not namespace or rec.get("namespace") == namespace
                 if iid in current and rec.get("status") == "resolved":
                     rec["status"] = "open"
-                elif iid not in current and in_scope:
+                    rec.pop("plan", None)  # it came back: the old explanation may not apply
+                elif iid not in current and in_scope \
+                        and _SOURCES.get(rec.get("kind", "")) not in unread:
                     rec["status"] = "resolved"
             _save_raw(data)
     for inc in incidents:
@@ -100,11 +134,25 @@ def recent_attempts(key: str, hours: int = 24) -> int:
     return sum(1 for ts in _load_attempts().get(key, []) if ts > cutoff)
 
 
-def record_attempt(key: str) -> None:
+def reserve_attempt(key: str, limit: int) -> bool:
+    """Count an automatic attempt *before* it runs, or refuse it at ``limit``.
+
+    Checked and recorded under one lock, so two processes cannot both take the last one."""
     with config.locked(_path()):
+        if recent_attempts(key) >= limit:
+            return False
         data = _load_attempts()
         data[key] = [*data.get(key, []), datetime.now(timezone.utc).isoformat()][-50:]
-        _attempts_path().write_text(json.dumps(data, indent=2), encoding="utf-8")
+        _replace(_attempts_path(), data)
+        return True
+
+
+def release_attempt(key: str) -> None:
+    """Give back a reserved attempt that changed nothing."""
+    with config.locked(_path()):
+        data = _load_attempts()
+        data[key] = data.get(key, [])[:-1]
+        _replace(_attempts_path(), data)
 
 
 def set_status(incident_id: str, status: str, **extra: Any) -> None:

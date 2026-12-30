@@ -39,6 +39,7 @@ class Incident:
     affected: int = 1        # pods of this workload showing the same fault
     # Set when something else owns the desired state, or the owner said hands off.
     managed_by: str = ""     # argocd | flux
+    unconfirmed: bool = False  # the workload could not be read, so the two above are unknown
     opted_out: bool = False  # annotation kubepilot.dev/auto: "false"
     previous_revision: int | None = None        # Deployment revision a rollback would restore
     usage: dict[str, int] = field(default_factory=dict)  # observed {cpu_m, memory_bytes}
@@ -50,11 +51,11 @@ class Incident:
     def __post_init__(self) -> None:
         self.message = clean_text(self.message)
         if not self.id:
-            # Identity is the *workload* and fault. Pod names change on every rollout, and
-            # three crashing replicas are one incident, not three.
+            # Identity is the *workload*, container and fault. Pod names change on every
+            # rollout, and three crashing replicas are one incident, not three.
             owner = (f"{self.owner_kind}/{self.workload}" if self.kind == "Pod" and self.owner_kind
                      else f"{self.kind}/{self.name}")
-            raw = f"{self.namespace}/{owner}/{self.reason}"
+            raw = f"{self.namespace}/{owner}/{self.container}/{self.reason}"
             self.id = hashlib.sha1(raw.encode()).hexdigest()[:10]
 
     @property
@@ -121,6 +122,7 @@ class Snapshot:
     monthly_cost_usd: float = 0.0
     monthly_waste_usd: float = 0.0
     security_findings: int = 0
+    unread: list[str] = field(default_factory=list)  # listings that failed, so were not checked
 
     @property
     def health_score(self) -> float:

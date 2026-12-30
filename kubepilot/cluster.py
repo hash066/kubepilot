@@ -15,14 +15,14 @@ from pathlib import Path
 from typing import Any
 
 from . import detectors
-from .actions import parse_memory
+from .actions import TARGET_KINDS, parse_memory
 from .models import Incident, Snapshot
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "pods"
 FIXTURES_HPA = Path(__file__).resolve().parent / "fixtures" / "hpa"
 FIXTURE_CONTEXT = Path(__file__).resolve().parent / "fixtures" / "context.json"
 
-_REVISION = "deployment.kubernetes.io/revision"
+REVISION = "deployment.kubernetes.io/revision"
 _OPT_OUT = "kubepilot.dev/auto"
 # Reasons whose fix is "go back one revision", so we need to know that one exists.
 _ROLLBACK_REASONS = {"CrashLoopBackOff", "ImagePullBackOff", "StuckRollout"}
@@ -35,7 +35,11 @@ _CPU_RE = re.compile(r"^(\d+)(m)?$")
 _MEM_RE = re.compile(r"^(\d+)\s*(Mi|Gi|Ki|M|G|K)?$", re.IGNORECASE)
 
 
+# The three workload kinds are listed in one call.
+WORKLOADS = "deployments,statefulsets,daemonsets"
+
 _WARNED: set[str] = set()
+_UNREAD: set[str] = set()  # listings that failed during the current scan
 
 
 class ClusterError(RuntimeError):
@@ -99,6 +103,7 @@ def _optional(args: list[str], namespace: str | None, context: str | None) -> li
     try:
         return _kubectl_json(args, namespace, context).get("items", []) or []
     except ClusterError as exc:
+        _UNREAD.add(args[-1])
         # Say so once: a check that silently did not run looks like a clean bill of health.
         if args[-1] not in _WARNED:
             _WARNED.add(args[-1])
@@ -113,7 +118,7 @@ def _optional(args: list[str], namespace: str | None, context: str | None) -> li
 def load_workloads(sim: bool, namespace: str | None = None, context: str | None = None) -> list[dict]:
     if sim:
         return []  # fixtures are pod-level
-    return _optional(["get", "deployments,statefulsets,daemonsets"], namespace, context)
+    return _optional(["get", WORKLOADS], namespace, context)
 
 
 def load_nodes(sim: bool, context: str | None = None) -> list[dict]:
@@ -165,6 +170,7 @@ def scan(
     sim: bool, namespace: str | None = None, context: str | None = None
 ) -> tuple[list[Incident], Snapshot]:
     """Detect every incident across the cluster and compute a health snapshot."""
+    _UNREAD.clear()
     pods = load_pods(sim, namespace, context)
     workloads = load_workloads(sim, namespace, context)
     hpas = load_hpas(sim, namespace, context)
@@ -208,6 +214,9 @@ def scan(
 
     incidents = _dedupe(incidents)
     _annotate(incidents, workloads)
+    if WORKLOADS in _UNREAD:
+        for inc in incidents:
+            inc.unconfirmed = inc.owner_kind in TARGET_KINDS
     if any(i.reason in _ROLLBACK_REASONS and i.owner_kind == "Deployment" for i in incidents):
         _attach_revisions(incidents, load_replicasets(sim, namespace, context))
     if any(i.reason in ("MissingLimits", "HPAMisconfigured") for i in incidents):
@@ -219,6 +228,7 @@ def scan(
         monthly_cost_usd=round(monthly_cost, 2),
         monthly_waste_usd=round(monthly_waste, 2),
         security_findings=security_findings,
+        unread=sorted(_UNREAD),
     )
     return incidents, snap
 
@@ -267,7 +277,7 @@ def _attach_revisions(incidents: list[Incident], replicasets: list[dict]) -> Non
     for rs in replicasets:
         meta = rs.get("metadata", {}) or {}
         owner = next((r for r in meta.get("ownerReferences") or [] if r.get("controller")), {})
-        rev = str((meta.get("annotations") or {}).get(_REVISION, ""))
+        rev = str((meta.get("annotations") or {}).get(REVISION, ""))
         if owner.get("kind") == "Deployment" and rev.isdigit():
             history.setdefault((meta.get("namespace", ""), owner["name"]), []).append(int(rev))
     for inc in incidents:

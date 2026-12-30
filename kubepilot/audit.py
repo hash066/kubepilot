@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import sys
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,32 +22,43 @@ from typing import Any
 from . import config
 
 
-def _path() -> Path:
-    base = config.scope_dir() if config.scope() == "sim" else config.home_dir()
+def path() -> Path:
+    base = config.scope_dir() if config.simulated() else config.home_dir()
     return base / "audit.jsonl"
 
 
-def _digest(line: str) -> str:
-    return hashlib.sha256(line.encode()).hexdigest()
+def _digest(line: bytes) -> str:
+    return hashlib.sha256(line).hexdigest()
 
 
-def _last_line(path: Path) -> str:
-    if not path.is_file():
-        return ""
-    with path.open("rb") as fh:
-        fh.seek(max(0, path.stat().st_size - 65536))
-        lines = fh.read().decode("utf-8", "replace").splitlines()
-    return lines[-1] if lines else ""
+def _last_line(file: Path) -> bytes:
+    """The whole last line, however long it is."""
+    if not file.is_file():
+        return b""
+    with file.open("rb") as fh:
+        start, tail = fh.seek(0, os.SEEK_END), b""
+        while start > 0 and b"\n" not in tail.rstrip(b"\r\n"):
+            step = min(65536, start)
+            start = fh.seek(start - step)
+            tail = fh.read(step) + tail
+    return tail.rstrip(b"\r\n").rpartition(b"\n")[2]
 
 
 def record(event: str, **fields: Any) -> dict[str, Any]:
-    path = _path()
-    with config.locked(path):
-        entry = {"ts": datetime.now(timezone.utc).isoformat(), "event": event,
-                 "cluster": config.scope(), **fields, "prev": _digest(_last_line(path))}
+    entry = {"ts": datetime.now(timezone.utc).isoformat(), "event": event,
+             "cluster": config.scope(), **fields}
+    if config.read_only():
+        return entry
+    file = path()
+    with config.locked(file):
+        entry["prev"] = _digest(_last_line(file))
         line = json.dumps(entry)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+        with file.open("a+b") as fh:
+            if fh.tell():
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":  # a write was cut short: keep it on its own line
+                    fh.write(b"\n")
+            fh.write(line.encode() + b"\n")
     # In-cluster, the pod's stdout is the audit view (`kubectl logs` / a log pipeline),
     # so the file on the volume is mirrored as structured JSON when asked.
     if os.environ.get("KUBEPILOT_LOG_JSON", "").lower() in ("1", "true", "yes"):
@@ -55,41 +67,45 @@ def record(event: str, **fields: Any) -> dict[str, Any]:
 
 
 def verify() -> tuple[int, int | None]:
-    """Check the hash chain. Returns ``(entries, line number of the first break or None)``."""
-    path = _path()
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-    previous: str | None = None
-    for number, line in enumerate(lines, 1):
-        try:
-            prev = json.loads(line).get("prev")
-        except (ValueError, AttributeError):
-            return len(lines), number
-        # Entries written before the chain existed have no "prev"; once it starts, all must.
-        chained = previous is not None and "prev" in json.loads(previous)
-        if (prev is None and chained) or (prev is not None and prev != _digest(previous or "")):
-            return len(lines), number
-        previous = line
-    return len(lines), None
+    """Check the hash chain. Returns ``(entries, line number of the first break or None)``.
+
+    Every entry must carry its link, the first one included. Accepting files without links
+    as "old" would let someone strip them all and still pass."""
+    file = path()
+    if not file.is_file():
+        return 0, None
+    count, broken, previous = 0, None, b""
+    with config.locked(file), file.open("rb") as fh:
+        for count, raw in enumerate(fh, 1):
+            line = raw.rstrip(b"\r\n")
+            try:
+                intact = json.loads(line)["prev"] == _digest(previous)
+            except (ValueError, KeyError, TypeError):  # not JSON, not UTF-8, or no link
+                intact = False
+            if not intact and broken is None:
+                broken = count
+            previous = line
+    return count, broken
 
 
 def tail(limit: int = 20) -> list[dict[str, Any]]:
-    path = _path()
-    if not path.is_file():
+    file = path()
+    if not file.is_file():
         return []
-    lines = path.read_text(encoding="utf-8").splitlines()
+    with file.open(encoding="utf-8", errors="replace") as fh:
+        lines = deque(fh, maxlen=max(0, limit))
     out: list[dict[str, Any]] = []
-    for line in lines[-limit:]:
-        line = line.strip()
-        if not line:
-            continue
+    for line in lines:
         try:
-            out.append(json.loads(line))
+            entry = json.loads(line)
         except ValueError:
             continue
+        if isinstance(entry, dict):
+            out.append(entry)
     return out
 
 
 def clear() -> None:
-    p = _path()
+    p = path()
     if p.is_file():
         p.unlink()

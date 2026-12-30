@@ -19,6 +19,9 @@ from .models import Plan
 
 _RISK_RANK = {"low": 1, "medium": 2, "high": 3}
 
+# Never changed automatically, whatever the policy file says.
+ALWAYS_PROTECTED = (*SYSTEM_NAMESPACES, "kubepilot-system")
+
 AUTO = "auto"
 APPROVE = "approve"
 
@@ -30,12 +33,11 @@ class RemediationPolicy:
     auto_max_risk: str = "low"
     # Hard kill-switch: when True, nothing is ever applied automatically.
     require_approval_all: bool = False
-    # Namespaces where a human always decides.
-    protected_namespaces: list[str] = field(
-        default_factory=lambda: [*SYSTEM_NAMESPACES, "kubepilot-system"])
+    # Namespaces where a human always decides: the built-in ones plus yours.
+    protected_namespaces: list[str] = field(default_factory=lambda: [*ALWAYS_PROTECTED])
     # Automatic memory increases stop here. A leak should reach a person, not the node.
     auto_max_memory: str = "4Gi"
-    # Circuit breaker: automatic attempts per workload and action in 24h.
+    # Circuit breaker: automatic attempts per workload in 24h.
     auto_max_attempts: int = 3
 
     @classmethod
@@ -43,9 +45,11 @@ class RemediationPolicy:
         """Read policy.toml. Fails *closed*: a file we cannot fully understand turns
         automation off, because the typo may well be in the line that was meant to."""
         path = config.home_dir() / "policy.toml"
-        if not path.is_file():
-            return cls()
         try:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                return cls()  # none was written; a dangling link or unreadable file fails below
             data = tomllib.loads(path.read_text(encoding="utf-8"))
             pol = cls()
             for key, value in data.items():
@@ -60,13 +64,15 @@ class RemediationPolicy:
         if key in ("auto_remediate", "require_approval_all"):
             ok = isinstance(value, bool)
         elif key == "auto_max_risk":
-            ok = value in _RISK_RANK
+            ok = isinstance(value, str) and value in _RISK_RANK
         elif key == "auto_max_memory":
             ok = isinstance(value, str) and actions.parse_memory(value) is not None
         elif key == "auto_max_attempts":
             ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
         elif key == "protected_namespaces":
             ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
+            if ok:  # the built-in ones cannot be unprotected by leaving them out
+                value = list(dict.fromkeys([*ALWAYS_PROTECTED, *value]))
         else:
             raise ValueError(f"unknown policy key: {key}")
         if not ok:
@@ -108,9 +114,10 @@ class RemediationPolicy:
             return APPROVE, f"{plan.risk} risk is above the {self.auto_max_risk} threshold"
         if act.namespace in self.protected_namespaces:
             return APPROVE, f"namespace {act.namespace} is protected"
-        memory = act.params.get("_limits", {}).get("memory")
-        if memory and actions.parse_memory(memory) > actions.parse_memory(self.auto_max_memory):
-            return APPROVE, f"{memory} is above the {self.auto_max_memory} automatic ceiling"
+        ceiling = actions.parse_memory(self.auto_max_memory) or 0
+        for memory in act.memory_values():
+            if (actions.parse_memory(memory) or 0) > ceiling:
+                return APPROVE, f"{memory} is above the {self.auto_max_memory} automatic ceiling"
         if attempts >= self.auto_max_attempts:
             return APPROVE, (f"already tried {attempts} times in 24h without lasting effect, "
                              "a person should look")

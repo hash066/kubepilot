@@ -35,8 +35,8 @@ bounded too:
 
 - `set_resources` must name one container, and quantities must be plausible.
 - `scale` accepts 1 to 1000 replicas. Scaling to zero is an outage, not a fix.
-- `patch` accepts an allowlist of fields: security context (hardened values only), resources,
-  and probe timings on a named container, or the replica bounds of an HPA. Images, commands,
+- `patch` accepts an allowlist of fields: security context (hardened values only), resources
+  and probe timings on exactly one named container, or the replica bounds of an HPA. Images, commands,
   environment, volumes, service accounts and `$patch` directives are refused.
 
 ## 3. Only the compiler's output may auto-apply
@@ -48,8 +48,9 @@ The [policy gate](kubepilot/policy.py) enforces one cardinal rule:
 Command strings, manual runbooks and model-authored fixes always route to a human, whatever
 `auto` or `risk` they claim. On top of that, an automatic fix needs all of: `auto: true`, risk at
 or below `auto_max_risk` (default `low`), a namespace that is not protected, a memory limit under
-`auto_max_memory`, fewer than `auto_max_attempts` tries on that workload in 24 hours, no opt-out
-annotation, and no Argo CD or Flux ownership. `require_approval_all` overrides everything, and the
+`auto_max_memory`, fewer than `auto_max_attempts` automatic changes to that workload in 24 hours, no
+opt-out annotation, and no Argo CD or Flux ownership. If the workload cannot be read to check the
+last two, the fix waits. The system namespaces and `kubepilot-system` are always protected. `require_approval_all` overrides everything, and the
 loop re-reads it on every pass. A policy file that cannot be parsed counts as
 `require_approval_all = true`.
 
@@ -58,12 +59,12 @@ loop re-reads it on every pass. A policy file that cannot be parsed counts as
 Skills may carry `commands:` strings, and a control plane may propose some. Each goes through
 [`actions.safe_kubectl_argv`](kubepilot/actions.py), also after a human said yes:
 
-- only `-n` and `--context` may come before the verb, so a flag cannot disguise a verb;
-- flags that switch identity, cluster or input (`--as`, `--token`, `--kubeconfig`, `-f`, `--raw`)
-  are refused;
+- only `-n`/`--namespace` may come before the verb, so a flag cannot disguise a verb;
+- flags that switch identity, cluster or input (`--as`, `--token`, `--context`, `--kubeconfig`,
+  `-f`, `--raw`) are refused;
 - Secrets can be listed and described, but not printed;
 - a command that changes something must be one of the five actions above, on the same kinds,
-  with the same parameter checks.
+  with the same parameter checks, and it must name its namespace.
 
 One command that does not pass stops the whole plan.
 
@@ -71,11 +72,14 @@ One command that does not pass stops the whole plan.
 
 - The target is the controller in the pod's owner references. It is never derived from the pod
   name. A pod whose owner is unknown, or is a Job or a custom controller, is never changed.
-- Before a change, KubePilot re-reads the live workload. A rollout in progress defers the fix, a
-  workload already in the desired state is left alone, and one that cannot be read is not touched.
-- A workload gets at most one change per pass, and a rollback names its revision, so repeating it
-  fails instead of toggling back.
-- A fix is recorded as applied only if the rollout then completes.
+- Before a change, KubePilot re-reads the live object, for a playbook's action and for an approved
+  command alike. A rollout in progress defers the fix, an object already in the desired state is
+  left alone, and one that cannot be read is not touched.
+- A workload gets at most one change per pass. Rolling a Deployment back names the revision, so
+  repeating it does not toggle, and `kubepilot rollback` undoes a recorded change once.
+- A change to a workload is recorded as applied only if the rollout then completes, also when the
+  plan came without a check of its own. New bounds on an HPA have no rollout; there, a fault that
+  is still present on the next scan reopens the incident.
 
 ## 6. What a model sees, and what it can do
 

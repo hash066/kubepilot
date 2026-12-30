@@ -11,7 +11,7 @@ a clear, actionable error rather than a bare ``ModuleNotFoundError``.
 from __future__ import annotations
 
 try:
-    from pydantic import BaseModel, ConfigDict, Field
+    from pydantic import BaseModel, ConfigDict, Field, field_validator
 except ModuleNotFoundError as exc:  # pragma: no cover - exercised via the install path
     raise ModuleNotFoundError(
         "KubePilot log-RCA needs pydantic. Install the extra:  pip install 'kubepilot[llm]'"
@@ -33,7 +33,12 @@ class LogDiagnosis(BaseModel):
         description="The component/process/class at fault, e.g. 'spring:DataSource' or 'pid 1: node'.",
     )
 
+    @field_validator("reason", "culprit_process", mode="before")
+    @classmethod
+    def _printable(cls, value: object) -> object:
+        # The model read untrusted logs and its answer is printed to a terminal. Cleaned before
+        # the length check, so an answer of nothing but control characters is rejected.
+        return " ".join(clean_text(value).split()) if isinstance(value, str) else value
+
     def to_dict(self) -> dict:
-        # The model read untrusted logs and its answer is printed to a terminal.
-        return {k: clean_text(v) if isinstance(v, str) else v
-                for k, v in self.model_dump().items()}
+        return self.model_dump()

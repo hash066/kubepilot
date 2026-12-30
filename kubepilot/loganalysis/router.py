@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
-from .scrub import scrub_line
+from .scrub import scrub_value
 
 if TYPE_CHECKING:  # avoid importing pydantic-backed schema at module load
     from .schema import LogDiagnosis
@@ -98,7 +98,9 @@ class LogRCARouter:
             return None
         try:
             # Scrub here as well as at the call site: this is the one door every provider
-            # sits behind, so no caller can forget. Scrubbing twice is harmless.
-            return provider.analyze([scrub_line(ln) for ln in logs], incident)
+            # sits behind, so no caller can forget. Scrubbing twice is harmless. The lines are
+            # joined first, because a private key spans several of them.
+            lines = scrub_value("\n".join(logs)).split("\n")
+            return provider.analyze(lines, scrub_value(incident))
         except Exception:
             return None  # transport / validation / model failure — never block the loop

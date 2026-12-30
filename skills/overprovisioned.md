@@ -10,6 +10,7 @@ action: rightsize-down
 commands:
   - kubectl -n {namespace} top pods
   - kubectl -n {namespace} describe {resource}
+# For the person who does the resize: KubePilot shows these and does not run them.
 verify:
   - kubectl -n {namespace} rollout status {resource} --timeout=120s
   - kubectl -n {namespace} top pods

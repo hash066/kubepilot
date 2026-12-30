@@ -12,6 +12,7 @@ model proposes is vetted like any other command string and always waits for a hu
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 import urllib.error
@@ -45,7 +46,7 @@ def _resource(inc: Incident, bag: str, key: str) -> str:
 
 def _mi(value: float) -> str:
     """Bytes as whole mebibytes, rounded up."""
-    return f"{-(-int(value) // _MI)}Mi"
+    return f"{math.ceil(value / _MI)}Mi"
 
 
 def bumped_mem(inc: Incident, factor: float = 1.5) -> str:
@@ -119,11 +120,11 @@ def _not_applicable(inc: Incident, skill: Skill) -> str:
     if skill.target == "Deployment" and inc.owner_kind not in actions.TARGET_KINDS:
         owner = f"a {inc.owner_kind}" if inc.owner_kind else "an unknown controller"
         return f"{inc.target} is run by {owner}, which KubePilot does not change"
-    if skill.verb == "set_resources" and not _container(inc):
+    if skill.verb == "set_resources" and not inc.container:
         return "the finding does not name a single container to change"
     if skill.verb == "rollout_undo" and not inc.previous_revision:
         return f"no earlier revision of {inc.owner_kind} {inc.workload} is known to roll back to"
-    if skill.verb == "patch" and "{container}" in str(skill.action_params) and not _container(inc):
+    if skill.verb == "patch" and "{container}" in str(skill.action_params) and not inc.container:
         return "the finding is not about a single container, so there is no safe patch"
     if inc.reason == "OOMKilled" and not bumped_mem(inc):
         return "the container has no memory limit, so the node ran out of memory, not the container"
@@ -136,8 +137,11 @@ def _hold_reason(inc: Incident) -> str:
         return f"{inc.workload} is annotated kubepilot.dev/auto=false"
     if inc.managed_by:
         return f"{inc.workload} is managed by {inc.managed_by}: change it in Git, or it is reverted"
-    if inc.reason == "MissingLimits" and not inc.usage:
-        return "no usage data (is metrics-server installed?), so a limit would be a guess"
+    if inc.unconfirmed:
+        return (f"{inc.workload} could not be read, so it is unknown whether Git manages it or "
+                "it opted out")
+    if inc.reason == "MissingLimits" and not inc.usage.get("memory_bytes"):
+        return "no memory usage data (is metrics-server installed?), so a limit would be a guess"
     return ""
 
 
@@ -145,7 +149,7 @@ def plan_from_skill(inc: Incident, skill: Skill) -> Plan:
     values = _placeholders(inc)
     commands = [_fill(c, values) for c in skill.commands]
     action_spec: dict[str, Any] | None = None
-    unsafe = False
+    unsafe, why = False, ""
     action, summary = skill.action, skill.summary or f"Remediate {inc.reason} on {inc.target}"
     hold = _hold_reason(inc)
 
@@ -188,8 +192,9 @@ def plan_from_skill(inc: Incident, skill: Skill) -> Plan:
         risk=skill.risk,
         auto=skill.auto and action_spec is not None,
         commands=commands,
-        verify=[_fill(c, values) for c in skill.verify] if action_spec else [],
-        rollback=[_fill(c, values) for c in skill.rollback] if action_spec else [],
+        # A manual playbook keeps both, for the person who does the work.
+        verify=[] if why else [_fill(c, values) for c in skill.verify],
+        rollback=[] if why else [_fill(c, values) for c in skill.rollback],
         references=list(skill.references),
         confidence=0.8,
         source="skill",

@@ -22,9 +22,11 @@ Everything here is standard-library only.
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any
 
 # ── allowlists ────────────────────────────────────────────────────────────────
@@ -58,9 +60,9 @@ _FORBIDDEN_VERBS = {"delete", "exec", "apply", "replace", "edit", "cp", "attach"
 # The only flags allowed *before* the sub-verb. Anything else is refused rather than
 # skipped: guessing which flags take a value is how `kubectl --password get delete pod x`
 # gets read as a harmless `get`.
-_LEADING_FLAGS = {"-n", "--namespace", "--context"}
+_LEADING_FLAGS = {"-n", "--namespace"}
 # Flags that change who we are, which cluster we talk to, or read input from elsewhere.
-_FORBIDDEN_FLAGS = {"--kubeconfig", "--server", "-s", "--token", "--user", "--cluster",
+_FORBIDDEN_FLAGS = {"--kubeconfig", "--server", "-s", "--token", "--user", "--cluster", "--context",
                     "--as", "--as-group", "--as-uid", "--username", "--password",
                     "--client-certificate", "--client-key", "--certificate-authority",
                     "--insecure-skip-tls-verify", "--tls-server-name", "--raw",
@@ -76,8 +78,8 @@ _KIND_ALIASES = {
 
 # Validation patterns (always used with fullmatch: `$` would accept a trailing newline).
 _NAME_RE = re.compile(r"[a-z0-9]([a-z0-9.\-]{0,251}[a-z0-9])?")
-_CPU_RE = re.compile(r"\d+m|\d+(\.\d{1,3})?")
-_MEM_RE = re.compile(r"(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|k|M|G|T)?")
+_CPU_RE = re.compile(r"[0-9]{1,9}m|[0-9]{1,6}(\.[0-9]{1,3})?")
+_MEM_RE = re.compile(r"([0-9]{1,18}(?:\.[0-9]{1,9})?)(Ki|Mi|Gi|Ti|k|M|G|T)?")
 _MEM_UNITS = {None: 1, "Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40,
               "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12}
 _RES_KEY = {"cpu", "memory", "ephemeral-storage"}
@@ -94,7 +96,7 @@ class ActionError(ValueError):
 def parse_memory(value: Any) -> int | None:
     """A Kubernetes memory quantity in bytes, or ``None`` if it is not one we understand."""
     m = _MEM_RE.fullmatch(str(value).strip())
-    return int(float(m.group(1)) * _MEM_UNITS[m.group(2)]) if m else None
+    return math.ceil(Fraction(m.group(1)) * _MEM_UNITS[m.group(2)]) if m else None
 
 
 def _check_resources(bag: dict[str, Any]) -> None:
@@ -135,15 +137,16 @@ class Action:
         getattr(self, f"_validate_{self.verb}")()
 
     def _validate_set_resources(self) -> None:
-        reqs = _parse_kv(self.params.get("requests"))
-        lims = _parse_kv(self.params.get("limits"))
+        reqs = parse_kv(self.params.get("requests"))
+        lims = parse_kv(self.params.get("limits"))
         if not reqs and not lims:
             raise ActionError("set_resources needs requests and/or limits")
         for bag in (reqs, lims):
             _check_resources(bag)
         # Without a container name `kubectl set resources` rewrites *every* container in the
         # pod, so a fix aimed at a sidecar would also resize the main app.
-        if not _NAME_RE.fullmatch(str(self.params.get("container") or "")):
+        container = self.params.get("container")
+        if not isinstance(container, str) or not _NAME_RE.fullmatch(container):
             raise ActionError("set_resources needs the container it applies to")
         self.params["_requests"], self.params["_limits"] = reqs, lims
 
@@ -152,12 +155,13 @@ class Action:
 
     def _validate_rollout_undo(self) -> None:
         rev = self.params.get("to_revision")
-        if rev not in (None, "") and not str(rev).isdigit():
-            raise ActionError(f"to_revision must be an integer, got '{rev}'")
+        # 0 means "the previous one" to kubectl, which toggles when repeated.
+        if rev not in (None, "") and not re.fullmatch(r"[1-9][0-9]{0,8}", str(rev)):
+            raise ActionError(f"to_revision must be a positive integer, got '{rev}'")
 
     def _validate_scale(self) -> None:
         rep = self.params.get("replicas")
-        if rep is None or not str(rep).isdigit() or not (1 <= int(rep) <= 1000):
+        if not re.fullmatch(r"[0-9]{1,4}", str(rep)) or not 1 <= int(rep) <= 1000:
             raise ActionError(f"scale needs replicas in 1..1000, got '{rep}'")
 
     def _validate_patch(self) -> None:
@@ -203,6 +207,14 @@ class Action:
             payload = json.dumps(self.params["_patch"], separators=(",", ":"))
             return [["kubectl", *ns, "patch", res, self.workload, "--type=strategic", "-p", payload]]
         raise ActionError(f"no compiler for verb '{self.verb}'")  # unreachable
+
+    def memory_values(self) -> list[str]:
+        """Every memory request and limit this (validated) action would set."""
+        bags = [self.params.get("_requests"), self.params.get("_limits")]
+        if self.verb == "patch" and self.target != "HorizontalPodAutoscaler":
+            for c in self.params["_patch"]["spec"]["template"]["spec"]["containers"]:
+                bags += (c.get("resources") or {}).values()
+        return [str(bag["memory"]) for bag in bags if bag and "memory" in bag]
 
     def describe(self) -> str:
         """A human-readable one-liner of what will run (joined argv, display only)."""
@@ -258,8 +270,8 @@ def _check_workload_patch(patch: dict[str, Any]) -> None:
     for key in ("spec", "template", "spec"):
         node = _only(node, {key}, "patch")[key]
     containers = _only(node, {"containers"}, "pod spec")["containers"]
-    if not isinstance(containers, list) or not containers:
-        raise ActionError("patch: containers must be a non-empty list")
+    if not isinstance(containers, list) or len(containers) != 1:
+        raise ActionError("patch: exactly one container, the one at fault")
     for c in containers:
         _only(c, {"name", "securityContext", "resources", *_PROBES}, "container")
         if not _NAME_RE.fullmatch(str(c.get("name") or "")):
@@ -273,8 +285,11 @@ def _check_workload_patch(patch: dict[str, Any]) -> None:
                 _check_resources(_only(bag, _RES_KEY, "resources"))
         for probe in _PROBES & set(c):
             timings = _only(c[probe], _PROBE_TIMINGS, probe)
-            if not all(_is_int(v, 0, 3600) for v in timings.values()):
-                raise ActionError(f"patch: {probe} timings must be integers in 0..3600")
+            if not all(_is_int(v, k != "initialDelaySeconds", 3600) for k, v in timings.items()):
+                raise ActionError(f"patch: {probe} timings must be integers in 1..3600 "
+                                  "(initialDelaySeconds may be 0)")
+            if probe != "readinessProbe" and timings.get("successThreshold", 1) != 1:
+                raise ActionError(f"patch: {probe}.successThreshold must be 1")
 
 
 def _check_security_context(sc: Any) -> None:
@@ -286,8 +301,8 @@ def _check_security_context(sc: Any) -> None:
         raise ActionError("patch: securityContext.runAsUser must be a non-root uid")
     if "capabilities" in sc:
         drop = _only(sc["capabilities"], {"drop"}, "capabilities")["drop"]
-        if not isinstance(drop, list) or not all(isinstance(d, str) for d in drop):
-            raise ActionError("patch: capabilities.drop must be a list of names")
+        if drop != ["ALL"]:  # the list is replaced, so a shorter one could loosen
+            raise ActionError('patch: capabilities.drop may only be ["ALL"]')
 
 
 # ── command-string safety ─────────────────────────────────────────────────────
@@ -295,10 +310,10 @@ def safe_kubectl_argv(command: str) -> list[str]:
     """Vet a ``commands:`` string and return it as a kubectl argv.
 
     Execution is argv-only (``shell=False`` in :mod:`cluster`), so shell metacharacters are
-    inert data. On top of that: only ``-n``/``--context`` may precede the sub-verb, flags
+    inert data. On top of that: only ``-n`` may precede the sub-verb, flags
     that switch identity, cluster or input source are refused, Secret *values* cannot be
-    printed, and a mutating command must be one of the five structured operations on an
-    allowlisted kind. Raises :class:`UnsafeCommand` otherwise.
+    printed, and a mutating command must name its namespace and be one of the five structured
+    operations on an allowlisted kind. Raises :class:`UnsafeCommand` otherwise.
     """
     try:
         argv = shlex.split(command)
@@ -322,8 +337,27 @@ def safe_kubectl_argv(command: str) -> list[str]:
             raise UnsafeCommand(f"refusing to print Secret contents: {command!r}")
         return argv
     if _is_mutation(verb, rest):
-        _check_mutation(verb, rest, command)
+        _as_action(verb, rest, _leading_namespace(argv[1:]), command)
     return argv
+
+
+def mutation(command: str) -> Action | None:
+    """The :class:`Action` a vetted command string amounts to, or None if it is read-only."""
+    argv = safe_kubectl_argv(command)
+    verb, rest = _split_verb(argv[1:], command)
+    if not _is_mutation(verb, rest):
+        return None
+    return _as_action(verb, rest, _leading_namespace(argv[1:]), command)
+
+
+def _leading_namespace(tokens: list[str]) -> str:
+    """The namespace given before the verb (only namespace flags are allowed there)."""
+    namespace = ""
+    while tokens and tokens[0].startswith("-"):
+        _, eq, value = tokens[0].partition("=")
+        namespace = value if eq else tokens[1]
+        tokens = tokens[1 if eq else 2:]
+    return namespace
 
 
 def _split_verb(tokens: list[str], command: str) -> tuple[str, list[str]]:
@@ -347,7 +381,7 @@ def _is_mutation(verb: str, rest: list[str]) -> bool:
     return verb in _MUTATING_VERBS
 
 
-def _check_mutation(verb: str, rest: list[str], command: str) -> None:
+def _as_action(verb: str, rest: list[str], namespace: str, command: str) -> Action:
     """Rebuild a mutating string as an :class:`Action`; refuse whatever does not fit."""
     if verb in ("set", "rollout"):
         name = {("set", "resources"): "set_resources", ("rollout", "restart"): "rollout_restart",
@@ -378,12 +412,16 @@ def _check_mutation(verb: str, rest: list[str], command: str) -> None:
         raise UnsafeCommand(f"expected exactly one kind/name target: {command!r}")
     if params.pop("type", "strategic") != "strategic":
         raise UnsafeCommand(f"only strategic-merge patches are allowed: {command!r}")
-    namespace = params.pop("namespace", "default")
+    namespace = params.pop("namespace", namespace)
+    if not namespace:  # it would land wherever the kubeconfig happens to point
+        raise UnsafeCommand(f"a command that changes something must name its namespace: {command!r}")
+    action = Action(name, _KIND_ALIASES.get(words[0].lower(), words[0]), words[1], namespace,
+                    params)
     try:
-        Action(name, _KIND_ALIASES.get(words[0].lower(), words[0]), words[1], namespace,
-               params).validate()
+        action.validate()
     except ActionError as exc:
         raise UnsafeCommand(f"{exc}: {command!r}") from exc
+    return action
 
 
 def is_mutating(command: str) -> bool:
@@ -407,7 +445,7 @@ def commands_safety(commands: list[str]) -> tuple[bool, list[str]]:
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
-def _parse_kv(value: Any) -> dict[str, str]:
+def parse_kv(value: Any) -> dict[str, str]:
     """Accept ['memory=192Mi', 'cpu=250m'] or 'memory=192Mi,cpu=250m' → dict."""
     if not value:
         return {}

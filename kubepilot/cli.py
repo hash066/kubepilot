@@ -122,26 +122,34 @@ def _emit_json(obj: Any) -> None:
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 def _diagnose(ctx: Ctx, inc: Incident) -> Plan:
+    # A fault that is still open was already explained: do not pay a model again every pass.
+    # (The stored plan is dropped when a resolved incident comes back.)
+    known = (state.get(inc.id) or {}).get("plan") or {}
+    asked = known.get("source") in ("llm", "skill+llm")
     plan = rca.diagnose(
         inc,
         ctx.registry,
-        use_llm=ctx.cfg.use_llm,
+        use_llm=ctx.cfg.use_llm and not asked,
         api_url=ctx.cfg.api_url,
         api_key=ctx.cfg.api_key,
         tenant=ctx.cfg.tenant_id,
     )
-    # A crash that is still open was already explained: do not pay a model again every pass.
-    known = ((state.get(inc.id) or {}).get("plan") or {}).get("log_diagnosis")
-    if known:
-        plan.log_diagnosis = known
-        return plan
+    if asked and not plan.action_spec and known["source"] == "llm":
+        plan = Plan(**known)
+    elif asked:
+        plan.root_cause, plan.source = known.get("root_cause", plan.root_cause), "skill+llm"
+    plan.remote_incident_id = plan.remote_incident_id or known.get("remote_incident_id", "")
+    plan.log_diagnosis = known.get("log_diagnosis")
     # Tier-two: enrich opaque crashes with scrubbed-log analysis (no-op in --sim or
     # for structured infra faults). Notes are human status lines — suppress for --json.
-    plan, notes = rca.enrich_with_logs(
-        inc, plan, sim=ctx.sim, context=ctx.context or "",
-        api_url=ctx.cfg.api_url, api_key=ctx.cfg.api_key, tenant=ctx.cfg.tenant_id,
-        llm_base_url=ctx.cfg.llm_base_url, llm_model=ctx.cfg.llm_model, llm_key=ctx.cfg.llm_key,
-    )
+    notes: list[str] = []
+    if not plan.log_diagnosis:
+        plan, notes = rca.enrich_with_logs(
+            inc, plan, sim=ctx.sim, context=ctx.context or "",
+            api_url=ctx.cfg.api_url, api_key=ctx.cfg.api_key, tenant=ctx.cfg.tenant_id,
+            llm_base_url=ctx.cfg.llm_base_url, llm_model=ctx.cfg.llm_model,
+            llm_key=ctx.cfg.llm_key,
+        )
     if notes and not ctx.json_out:
         for note in notes:
             print(f"      {colors.dim(note)}")
@@ -195,7 +203,7 @@ def _open_incidents(ctx: Ctx) -> list[Incident]:
 
 def _scan(ctx: Ctx) -> tuple[list[Incident], Any]:
     incidents, snap = cluster.scan(ctx.sim, ctx.namespace, ctx.context)
-    state.sync(incidents, namespace=ctx.namespace, live=not ctx.sim)
+    state.sync(incidents, namespace=ctx.namespace, live=not ctx.sim, unread=snap.unread)
     return incidents, snap
 
 
@@ -295,28 +303,32 @@ def cmd_plan(ctx: Ctx, args: argparse.Namespace) -> int:
     return 0
 
 
-def _attempt_key(inc: Incident, plan: Plan) -> str:
-    return f"{inc.namespace}/{inc.owner_kind}/{inc.workload}/{plan.action}"
+def _attempt_key(inc: Incident) -> str:
+    return f"{inc.namespace}/{inc.owner_kind}/{inc.workload}"
 
 
 def _evaluate(ctx: Ctx, inc: Incident, plan: Plan) -> tuple[str, str]:
-    """The policy's verdict, given how often this fix was already tried automatically."""
-    return ctx.policy.evaluate(plan, state.recent_attempts(_attempt_key(inc, plan)))
+    """The policy's verdict, given how often this workload was already changed automatically."""
+    return ctx.policy.evaluate(plan, state.recent_attempts(_attempt_key(inc)))
 
 
 def _remediate(ctx: Ctx, inc: Incident, plan: Plan, *, approved_by: str,
                dry_run: bool) -> Result:
-    result = apply_plan(plan, sim=ctx.sim, dry_run=dry_run, context=ctx.context)
+    automatic = approved_by == "policy:auto" and not dry_run
+    if automatic and not state.reserve_attempt(_attempt_key(inc), ctx.policy.auto_max_attempts):
+        result = Result(DEFERRED, ["another run just used the last automatic attempt"])
+    else:
+        result = apply_plan(plan, sim=ctx.sim, dry_run=dry_run, context=ctx.context)
+        if automatic and result.outcome in (DEFERRED, SATISFIED):
+            state.release_attempt(_attempt_key(inc))
     for line in result.log:
         for row in line.splitlines():
             print(f"      {row}")
     if dry_run or result.outcome == DEFERRED:
         return result  # nothing happened, so there is nothing to record yet
-    if approved_by == "policy:auto" and result.outcome != SATISFIED:
-        state.record_attempt(_attempt_key(inc, plan))
     new_status = ("resolved" if result.ok
                   else "awaiting_approval" if result.outcome == INSPECTED else "failed")
-    state.set_status(inc.id, new_status)
+    state.set_status(inc.id, new_status, **({"undo": result.undo} if result.undo else {}))
     audit.record("remediate", incident=inc.id, reason=inc.reason, skill=plan.skill,
                  action=plan.action, target=f"{inc.namespace}/{inc.owner_kind}/{inc.workload}",
                  risk=plan.risk, approved_by=approved_by,
@@ -432,7 +444,8 @@ def _install_sigterm() -> None:
 
 def _open_pr_for(ctx: Ctx, inc: Incident, plan: Plan) -> tuple[str, str]:
     """Attempt the GitOps PR path; on success set status + audit. Returns (outcome, detail)."""
-    outcome, detail = gitops.propose_fix(ctx.cfg, inc.to_dict(), plan.to_dict(), sim=ctx.sim)
+    outcome, detail = gitops.propose_fix(ctx.cfg, inc.to_dict(), plan.to_dict(),
+                                         sim=ctx.sim or cfgmod.read_only())
     if outcome in (gitops.OPENED, gitops.SIM):
         state.set_status(inc.id, PR_OPENED)
         audit.record("pull_request", incident=inc.id, reason=inc.reason, skill=plan.skill,
@@ -648,6 +661,9 @@ def cmd_policy(ctx: Ctx, args: argparse.Namespace) -> int:
             pol.save()
         except (ValueError, OSError) as exc:
             print(colors.red(f"error: {exc}"))
+            if (cfgmod.home_dir() / "policy.toml").is_symlink():
+                print(colors.dim("In a cluster the policy lives in the ConfigMap: "
+                                 "kubectl -n kubepilot-system edit configmap kubepilot-config"))
             return 1
         print(colors.green(f"policy updated: {args.kv}"))
     if ctx.json_out:
@@ -713,7 +729,8 @@ def cmd_audit(ctx: Ctx, args: argparse.Namespace) -> int:
             _emit_json({"entries": count, "broken_at": broken})
         elif broken:
             print(colors.red(f"✗ audit chain broken at line {broken} of {count}: that entry, or "
-                             "the one before it, was changed after it was written."))
+                             "the one before it, was changed after it was written, or predates "
+                             "the chain."))
         else:
             print(colors.green(f"✓ audit chain intact ({count} entries)."))
         return 1 if broken else 0
@@ -725,7 +742,7 @@ def cmd_audit(ctx: Ctx, args: argparse.Namespace) -> int:
         print(colors.green("Audit trail is empty — actions are recorded as KubePilot acts."))
         return 0
     print(colors.bold(f"Audit trail — last {len(entries)} event(s)  "
-                      f"{colors.dim(str(cfgmod.home_dir() / 'audit.jsonl'))}"))
+                      f"{colors.dim(str(audit.path()))}"))
     for e in entries:
         ts = e.get("ts", "")[:19].replace("T", " ")
         event = e.get("event", "?")
@@ -757,17 +774,19 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
         print(colors.yellow("That incident has no remediation plan yet. Run: kubepilot diagnose"))
         return 1
     plan = Plan(**plan_d)
-    if not plan.rollback:
-        print(colors.yellow(f"Skill '{plan.skill}' defines no rollback steps."))
+    undo = rec.get("undo") or []
+    if not undo:
+        print(colors.yellow("Nothing to roll back: KubePilot has not changed this workload, or "
+                            "that change was already rolled back or cannot be undone this way."))
         return 1
 
     target = f"{rec.get('namespace')}/{rec.get('name')}"
     print(colors.bold(f"\n  Rollback — {plan.skill} on {target}  ({rec.get('id')})"))
-    for c in plan.rollback:
+    for c in undo:
         print(f"      {colors.yellow('$ ' + c)}")
-    # Rollback runs the skill's rollback *command strings* (vetted as kubectl-only),
+    # Rollback runs the recorded undo *command strings* (vetted as kubectl-only),
     # so clear the structured action_spec or apply() would re-run the original fix.
-    rb = replace(plan, commands=plan.rollback, verify=[], action_spec=None, unsafe=False, hold="")
+    rb = replace(plan, commands=undo, verify=[], rollback=[], action_spec=None, unsafe=False, hold="")
 
     if args.dry_run:
         for line in apply_plan(rb, sim=ctx.sim, dry_run=True, context=ctx.context).log:
@@ -785,10 +804,11 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
     ok = result.ok
     for line in result.log:
         print(f"      {line}")
-    state.set_status(rec["id"], "open")
+    if ok:  # one change, one rollback: a second one would undo something else
+        state.set_status(rec["id"], "open", undo=[])
     audit.record("rollback", incident=rec["id"], reason=rec.get("reason"), skill=plan.skill,
                  action=plan.action, approved_by="human", result="ok" if ok else "failed",
-                 commands=plan.rollback)
+                 commands=undo)
     print(colors.green("  ✓ rolled back.") if ok else colors.red("  ✗ rollback failed."))
     return 0 if ok else 1
 
@@ -839,7 +859,7 @@ def cmd_check(ctx: Ctx, args: argparse.Namespace) -> int:
 def cmd_demo(ctx: Ctx, args: argparse.Namespace) -> int:
     ctx.sim = True
     ctx.uplink = ctx.notifier = None
-    cfgmod.set_scope("sim")  # a demo resets only the simulator's own state and audit trail
+    cfgmod.set_scope("sim", simulated=True)  # a demo resets only the simulator's own state and audit trail
     state.clear()
     audit.clear()
     print(colors.bold("━━━ KubePilot demo (simulated cluster, no creds needed) ━━━\n"))
@@ -1002,11 +1022,14 @@ def main(argv: list[str] | None = None) -> int:
         args.policy_action = "show"
 
     if globals_["sim"]:
-        cfgmod.set_scope("sim")
+        cfgmod.set_scope("sim", simulated=True)
     elif args.command in _OFFLINE:
         cfgmod.set_scope("")
     else:
         cfgmod.set_scope(globals_["context"] or cluster.current_context())
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    state.begin(read_only=dry_run)
 
     cfg = _load_config(globals_)
     ctx = Ctx(
@@ -1019,8 +1042,9 @@ def main(argv: list[str] | None = None) -> int:
         policy=RemediationPolicy.load(),
     )
     # Integrations: only outside --sim (a demo must not phone home or fire webhooks).
-    ctx.uplink = None if ctx.sim else uplink.from_config(ctx.cfg)
-    ctx.notifier = None if ctx.sim else notify.from_config(ctx.cfg)
+    # A dry run tells nobody either.
+    ctx.uplink = None if ctx.sim or dry_run else uplink.from_config(ctx.cfg)
+    ctx.notifier = None if ctx.sim or dry_run else notify.from_config(ctx.cfg)
     if ctx.json_out:
         colors.set_enabled(False)
 

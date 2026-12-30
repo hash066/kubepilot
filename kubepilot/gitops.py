@@ -125,7 +125,7 @@ def open_pr(
     degrades to the approval queue rather than failing the remediation loop.
     """
     try:
-        existing_pr = _open_pull(repo, branch, token, timeout)
+        existing_pr = _open_pull(repo, base, branch, token, timeout)
         if existing_pr:
             return existing_pr
         ref = _request("GET", f"{_API}/repos/{repo}/git/ref/heads/{base}", token, timeout=timeout)
@@ -173,7 +173,8 @@ def propose_fix(
         return INELIGIBLE, f"'{verb}' is imperative — apply via the approval queue"
     path, text = rendered
     # Same fix, same branch: a retry finds the pull request that is already open.
-    branch = f"kubepilot/{incident.get('id', 'fix')}-{hashlib.sha256(text.encode()).hexdigest()[:8]}"
+    digest = hashlib.sha256(f"{path}\n{text}".encode()).hexdigest()[:8]
+    branch = f"kubepilot/{incident.get('id', 'fix')}-{digest}"
     title = (f"kubepilot: {plan.get('action', 'remediation')} for "
              f"{incident.get('namespace')}/{incident.get('name')}")
     if sim:
@@ -206,11 +207,11 @@ def _pr_body(incident: dict[str, Any], plan: dict[str, Any], path: str) -> str:
     return "\n".join(lines)
 
 
-def _open_pull(repo: str, branch: str, token: str, timeout: int) -> str | None:
-    """URL of the open pull request from ``branch``, if there is one."""
+def _open_pull(repo: str, base: str, branch: str, token: str, timeout: int) -> str | None:
+    """URL of the open pull request from ``branch`` into ``base``, if there is one."""
     head = urllib.parse.quote(f"{repo.split('/')[0]}:{branch}")
-    pulls = _request("GET", f"{_API}/repos/{repo}/pulls?state=open&head={head}", token,
-                     timeout=timeout)
+    query = f"state=open&head={head}&base={urllib.parse.quote(base, safe='')}"
+    pulls = _request("GET", f"{_API}/repos/{repo}/pulls?{query}", token, timeout=timeout)
     return pulls[0].get("html_url") if isinstance(pulls, list) and pulls else None
 
 

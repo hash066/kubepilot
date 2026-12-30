@@ -32,7 +32,7 @@ The container's main process exits soon after start. Common causes are an applic
 - Confirm whether the crash started after a recent image or config change with `kubectl -n {namespace} rollout history deployment/{workload}`.
 
 ## Remediation
-KubePilot classifies this as MEDIUM risk and requires approval. Read the previous container logs first. If the crash started with a recent rollout, approve the rollback: it names the exact revision, so approving it twice cannot bring the broken one back. If this is the first revision, there is nothing to roll back to and KubePilot says so. If the crash survives a rollback, the cause is outside the image: config, a dependency, or data.
+KubePilot classifies this as MEDIUM risk and requires approval. Read the previous container logs first. If the crash started with a recent rollout, approve the rollback: it names the exact revision, so approving it twice cannot bring the broken one back. If this is the first revision, there is nothing to roll back to and KubePilot says so. If the crash survives a rollback, the new image is probably not the only cause: look at config, dependencies, data and the node, and remember that the earlier revision may have the same bug.
 
 ## Prevention
 Add startup/readiness probes so bad revisions fail their rollout instead of taking traffic, gate deploys behind a canary, validate config at build time, and ensure the app exits non-zero only on truly fatal conditions so kubelet back-off semantics stay meaningful.

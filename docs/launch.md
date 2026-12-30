@@ -48,7 +48,7 @@ broken-workload fixtures.
 
 - **"Another tool that yolo-runs kubectl from an LLM."** No. The log model only explains; it never produces a command.
   Fixes are typed actions compiled to fixed argv; the verb/target allowlist is enforced in code
-  *and* mirrored by the in-cluster RBAC. Anything a model or a raw command string proposes needs a human, and even then only the same five operations run.
+  *and* mirrored by the in-cluster RBAC. Anything a model or a raw command string proposes needs a human, and even then a change has to be one of the same five operations. Beyond that only read-only commands run.
 - **"LLMs hallucinate — I'm not letting one touch my cluster."** The model only *classifies opaque
   crash logs*; it never picks the action. Structured failures (OOM/ImagePull/ConfigError) never
   reach a model. Its output is strict-validated (pydantic, `extra=forbid`), and any failure degrades
@@ -69,7 +69,8 @@ broken-workload fixtures.
 # 1. One-time setup: see docs/releasing.md (PyPI trusted publisher, package visibility)
 
 # 2. Tag the release — fires .github/workflows/release.yml (image to GHCR, package to PyPI)
-git tag v0.1.0 && git push origin v0.1.0
+VERSION="v$(python -c 'import kubepilot; print(kubepilot.__version__)')"
+git tag "$VERSION" && git push origin "$VERSION"
 ```
 
 ## The one asset worth 30 minutes: a demo GIF

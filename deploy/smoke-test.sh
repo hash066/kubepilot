@@ -31,7 +31,12 @@ if [ "${REUSE:-0}" != 1 ]; then
 fi
 
 kp() { kubectl -n kubepilot-system exec deploy/kubepilot -- kubepilot "$@"; }
-limit() { kubectl -n "$NS" get "$1" -o jsonpath="{.spec.template.spec.containers[?(@.name=='$2')].resources.limits.memory}"; }
+# The memory limit, "unset", or "lookup failed", so that a missing workload never passes.
+limit() {
+  local out
+  out="$(kubectl -n "$NS" get "$1" -o jsonpath="{.spec.template.spec.containers[?(@.name=='$2')]['name','resources.limits.memory']}")" || { echo "lookup failed"; return; }
+  case "$out" in "$2") echo unset ;; "$2 "*) echo "${out#"$2" }" ;; *) echo "lookup failed" ;; esac
+}
 ready() { [ "$(kubectl -n "$NS" get deploy "$1" -o jsonpath='{.status.readyReplicas}/{.status.updatedReplicas}')" = "$2/$2" ]; }
 incident() { kp incidents --json --limit 100 | python3 -c '
 import json, sys
@@ -39,6 +44,11 @@ name, field = sys.argv[1:]
 hits = [i for i in json.load(sys.stdin) if name in (i["workload"], i["name"])]
 print((hits[0]["reason"] + " " + hits[0]["status"] if field == "state" else hits[0]["id"]) if hits else "none")' "$1" "${2:-state}"; }
 is() { [ "$(incident "$1")" = "$2" ]; }
+
+# Usage data would let KubePilot size limits by itself and would repair the blind autoscaler.
+if kubectl get apiservice v1beta1.metrics.k8s.io >/dev/null 2>&1; then
+  echo "This test expects a cluster without metrics-server." >&2; exit 2
+fi
 
 step "Break things"
 kubectl apply -f "$ROOT/deploy/examples/broken-workloads.yaml" >/dev/null
@@ -75,7 +85,8 @@ LIST
 
 step "It leaves the bystanders alone"
 check "shop keeps its 1Gi (shop-db is a different workload)" 1Gi "$(limit deploy/shop web)"
-check "shop-db was not changed" "" "$(limit sts/shop-db db)"
+check "shop-db opted out: it still has no limit" unset "$(limit sts/shop-db db)"
+check "shop-db was reported all the same" "MissingLimits awaiting_approval" "$(incident shop-db)"
 check "with-sidecar: the app keeps its 2Gi" 2Gi "$(limit deploy/with-sidecar app)"
 
 step "A human approves the rollback"
@@ -93,7 +104,20 @@ step "The kill-switch works without a restart"
 kubectl -n kubepilot-system get cm kubepilot-config -o yaml \
   | sed 's/require_approval_all = false/require_approval_all = true/' | kubectl apply -f - >/dev/null 2>&1
 if until_true 120 sh -c "kubectl -n kubepilot-system exec deploy/kubepilot -- kubepilot policy show --json | grep -q '\"require_approval_all\": true'"
-then pass "require_approval_all picked up by the running pod"; else miss "the running pod ignored the kill-switch"; fi
+then pass "the running pod sees require_approval_all"; else miss "the running pod does not see the kill-switch"; fi
+# The same fault that was repaired automatically above, now with the switch on.
+kubectl -n "$NS" get deploy oom-app -o json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+spec = d["spec"]
+spec["replicas"] = 1
+spec["selector"]["matchLabels"] = spec["template"]["metadata"]["labels"] = {"app": "late-oom"}
+spec["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"] = "64Mi"
+print(json.dumps({"apiVersion": "apps/v1", "kind": "Deployment", "spec": spec,
+                  "metadata": {"name": "late-oom", "namespace": d["metadata"]["namespace"]}}))' | kubectl apply -f - >/dev/null
+if until_true 120 is late-oom "OOMKilled awaiting_approval"; then pass "late-oom: the loop now asks first"
+else miss "late-oom: expected OOMKilled awaiting_approval, got $(incident late-oom)"; fi
+check "late-oom: not changed" 64Mi "$(limit deploy/late-oom app)"
 
 step "The audit trail is intact"
 if kp audit --verify; then pass "hash chain verifies"; else miss "audit chain is broken"; fi

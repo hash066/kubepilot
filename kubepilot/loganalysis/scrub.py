@@ -24,6 +24,7 @@ from typing import Any
 
 DEFAULT_MAX_LINES = 100
 MAX_LINE_CHARS = 2000
+_MAX_SCAN_CHARS = 2 * MAX_LINE_CHARS  # what is looked at before the result is cut to size
 
 # Lines we never need for crash diagnosis.
 _NOISE = re.compile(r"\b(INFO|DEBUG|TRACE|FINE|FINER|FINEST)\b")
@@ -32,7 +33,8 @@ _PEM = re.compile(r"-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|\Z)
 
 _SECRET_WORD = (r"(?:password|passwd|passphrase|pwd|secret|token|credentials?|"
                 r"(?:api|access|private|secret|signing|encryption|account)[_-]?key)")
-_QUOTED = r'"(?:[^"\\]|\\.)*"|' + r"'(?:[^'\\]|\\.)*'"
+# A quote that never closes (a line that was cut off) counts up to the end of the line.
+_QUOTED = r'"(?:[^"\\]|\\.)*(?:"|\\?$)|' + r"'(?:[^'\\]|\\.)*(?:'|\\?$)"
 
 _REDACTIONS: list[tuple[re.Pattern[str], str]] = [
     # Whole header value: the scheme word and everything after it.
@@ -74,11 +76,18 @@ def _redact_ip(m: re.Match[str]) -> str:
 
 def scrub_line(line: str) -> str:
     """Redact secrets/PII from a single line of text."""
-    if len(line) > MAX_LINE_CHARS:  # drop the cut-off word too: half a key matches no pattern
-        line = (line[:MAX_LINE_CHARS].rsplit(None, 1) or [""])[0] + " …"
+    line = _cut(line, _MAX_SCAN_CHARS)
     for pattern, repl in _REDACTIONS:
         line = pattern.sub(repl, line)
-    return _IPV6.sub(_redact_ip, _IPV4.sub("<redacted:ip>", line))
+    return _cut(_IPV6.sub(_redact_ip, _IPV4.sub("<redacted:ip>", line)), MAX_LINE_CHARS)
+
+
+def _cut(line: str, limit: int) -> str:
+    """At most ``limit`` characters, without the cut-off word: half a key matches no pattern."""
+    if len(line) <= limit:
+        return line
+    head = line[:limit - 2]
+    return (head.rsplit(None, 1)[0] if re.search(r"\s", head.strip()) else "") + " …"
 
 
 def scrub_value(value: Any) -> Any:
@@ -94,7 +103,7 @@ def scrub_value(value: Any) -> Any:
 
 def prepare_logs(raw: str, max_lines: int = DEFAULT_MAX_LINES) -> list[str]:
     """De-noise, cap to the last ``max_lines``, and scrub. Returns clean lines."""
-    if not raw:
+    if not raw or max_lines <= 0:
         return []
     raw = _PEM.sub("<redacted:pem>", raw)
     kept = [ln for ln in raw.splitlines() if ln.strip() and not _NOISE.search(ln)]

@@ -35,13 +35,13 @@ The interesting question about automatic remediation is not whether it can fix t
 
 **Five verbs, four kinds.** `set_resources`, `rollout_restart`, `rollout_undo`, `scale` and `patch`, on Deployments, StatefulSets, DaemonSets and HPAs. `delete`, `exec`, `apply` and `drain` have no representation in the action type. Commands run as argument lists, never through a shell.
 
-**A patch can only tighten.** Patches are checked against an allowlist of fields. Security fields accept only their hardened value. An image, a command, an environment variable or a volume cannot be expressed.
+**A patch touches a short list of fields.** One named container's security context, resources and probe timings, or the replica bounds of an HPA. Security fields accept only their hardened value. An image, a command, an environment variable or a volume cannot be expressed.
 
-**Approval does not unlock more.** Command strings from a playbook or a model go through the same checks. Saying yes runs one of the same five operations or nothing.
+**Approval does not unlock more.** Command strings from a playbook or a model go through the same checks. Saying yes can change something only through the same five operations. Beyond that, only read-only `kubectl` commands run.
 
 **The right workload, or none.** The target comes from the pod's owner references, not from its name, and only the container at fault is changed.
 
-**"Healed" means healthy.** A fix counts only when the rollout completes. If the fault is still there on the next scan, the incident reopens.
+**"Healed" means healthy.** A fix counts only when the rollout completes. If the fault is still there on the next scan, the incident reopens, and a scan that could not read something does not count as good news.
 
 **It knows when to stop.** Three automatic attempts per workload in 24 hours, then it asks: memory that keeps growing is a leak. Automatic memory increases stop at 4Gi.
 
@@ -63,9 +63,10 @@ On every pull request, CI creates a [kind](https://kind.sigs.k8s.io) cluster, de
 | Privileged container | Waits |
 | No memory limit, and no usage data to size one | Waits, because a limit would be a guess |
 | Missing Secret, impossible memory request, blind autoscaler | Waits, and shows the cause |
+| Workload annotated `kubepilot.dev/auto: "false"` | Reported, never changed automatically |
 | Healthy Deployment `shop` next to a flagged StatefulSet `shop-db` | `shop` is not touched |
 | Healthy 2Gi app next to a sidecar without a limit | The app keeps its 2Gi |
-| Policy kill-switch flipped in the ConfigMap | The running pod obeys without a restart |
+| Policy kill-switch flipped in the ConfigMap | The running pod holds the next fix, without a restart |
 
 **Status:** v0.1, alpha. It has been tested on kind, not run in production. If you try it on something you care about, start with `--dry-run`.
 
@@ -100,7 +101,7 @@ rollback:
 | `imagepullbackoff` | Image cannot be pulled | medium | no, proposes a rollback |
 | `stuck-rollout` | Rollout past its deadline | medium | no, proposes a rollback |
 | `hpa-misconfiguration` | Autoscaler cannot act | medium | no, adds a missing CPU request |
-| `privileged-pod` | Privileged container or host mount | high | no, proposes a hardening patch |
+| `privileged-pod` | Privileged or root container, or host mount | high | no, proposes a patch to turn off privileged mode |
 | `config-error` | Missing ConfigMap or Secret | medium | no, inspection only |
 | `probe-failure` | Readiness probe never passes | medium | no, inspection only |
 | `unschedulable-pod` | No node fits | high | no, inspection only |
@@ -127,7 +128,7 @@ Before changing anything live, KubePilot re-reads the workload. If a rollout is 
 kubepilot policy show
 kubepilot policy set require_approval_all=true     # kill-switch: nothing is automatic
 kubepilot policy set auto_max_memory=2Gi
-kubepilot policy set protected_namespaces=kube-system,payments
+kubepilot policy set protected_namespaces=payments   # on top of the system namespaces
 ```
 
 If the policy file cannot be parsed, automation switches off instead of falling back to defaults.
@@ -138,7 +139,7 @@ With `git_repo` and a `GITHUB_TOKEN` configured, a fix that needs approval and c
 
 ### Audit trail
 
-Every decision is one JSON line in `~/.kubepilot/audit.jsonl`, chained by hash. `kubepilot audit --verify` finds edits, deletions and reordering.
+Every decision is one JSON line in `~/.kubepilot/audit.jsonl`, chained by hash. `kubepilot audit --verify` finds edits, deletions and reordering. It cannot see that the newest entries were cut off, so send the pod's output to your log store as well.
 
 ## Where a model fits, and where it does not
 
@@ -173,12 +174,12 @@ The pod runs as non-root with a read-only filesystem and no Linux capabilities. 
 | `plan [ID]`, `diagnose [ID]` | Show the fix, its risk, and whether policy allows it |
 | `run [--dry-run]`, `loop --auto` | One pass, or run continuously |
 | `fix [ID]` | Review and approve (`--dry-run`, `--yes`, `--pr`) |
-| `rollback ID` | Undo a fix |
+| `rollback ID` | Undo the last change KubePilot made for this incident |
 | `check --fail-on high` | Exit non-zero if there are open incidents, for CI |
 | `incidents`, `audit [--verify]` | History |
 | `skills`, `policy`, `config`, `init`, `demo` | Setup and exploration |
 
-Every command accepts `--sim`, `-n/--namespace`, `--context` and `--json`. `kubepilot config` shows the active settings, and `kubepilot init` writes a commented config file.
+Every command that looks at a cluster accepts `--sim`, `-n/--namespace` and `--context`. The ones that report something (`status`, `scan`, `plan`, `diagnose`, `check`, `incidents`, `audit`, `skills`, `policy`, `config`) also accept `--json`. `kubepilot config` shows the active settings, and `kubepilot init` writes a commented config file.
 
 ## Contributing
 

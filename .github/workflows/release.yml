@@ -21,7 +21,7 @@ jobs:
       - name: Test
         run: pip install -e ".[dev]" build twine && ruff check kubepilot tests && pytest -q
       - name: Tag matches the package version
-        run: test "v$(python -c 'import kubepilot; print(kubepilot.__version__)')" = "$GITHUB_REF_NAME"
+        run: test "v$(python -c 'from importlib.metadata import version; print(version("kubepilot"))')" = "$GITHUB_REF_NAME"
       - name: Build and check
         run: python -m build && twine check --strict dist/*
       - uses: actions/upload-artifact@v4
@@ -62,4 +62,10 @@ jobs:
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      # This job can publish as us, so nothing in it may change under our feet: one tool,
+      # pinned by hash, instead of an action behind a movable tag.
+      - name: Publish
+        run: |
+          echo "uv==0.14.0 --hash=sha256:db600d1278ae358b79cad74f956e1e147a9d234303dbf67c2749bb9f0446bb66" > uv.txt
+          pip install --no-deps --only-binary :all: --require-hashes -r uv.txt
+          uv publish --trusted-publishing always dist/*

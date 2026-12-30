@@ -30,17 +30,22 @@ from kubepilot.skills import SkillRegistry
     "kubectl get secret db -o yaml",
     "kubectl get secrets,configmaps -ojson",
     "kubectl get secret/db --output=jsonpath={.data}",
-    "kubectl set image deployment/api api=evil:latest",
-    "kubectl set env deployment/api A=b",
-    "kubectl set serviceaccount deployment/api admin",
-    "kubectl rollout pause deployment/api",
-    "kubectl patch clusterrolebinding x -p '{\"subjects\":[]}'",
-    "kubectl patch deployment/api --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec\"}]'",
-    "kubectl patch deployment/api --patch-file /tmp/x",
-    "kubectl scale deployment/api --replicas=0",
-    "kubectl scale deployment --all --replicas=1",
+    "kubectl -n shop set image deployment/api api=evil:latest",
+    "kubectl -n shop set env deployment/api A=b",
+    "kubectl -n shop set serviceaccount deployment/api admin",
+    "kubectl -n shop rollout pause deployment/api",
+    "kubectl -n shop patch clusterrolebinding x -p '{\"subjects\":[]}'",
+    "kubectl -n shop patch deployment/api --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec\"}]'",
+    "kubectl -n shop patch deployment/api --patch-file /tmp/x",
+    "kubectl -n shop scale deployment/api --replicas=0",
+    "kubectl -n shop scale deployment --all --replicas=1",
     "kubectl label ns shop a=b",
     "kubectl debug node/n1",
+    "kubectl --context other get pods",
+    "kubectl -n shop get pods --context=other",
+    "kubectl rollout restart deployment/api",  # whichever namespace that is
+    "kubectl -n shop scale deployment/api --replicas=" + "9" * 5000,
+    "kubectl -n shop rollout undo deployment/api --to-revision=0",  # toggles
     "kubectl",
     "",
 ])
@@ -55,7 +60,7 @@ def test_command_string_is_refused(cmd):
     "kubectl -n shop rollout status deployment/api --timeout=60s",
     "kubectl -n shop rollout undo deployment/api --to-revision=3",
     "kubectl -n shop set resources deployment/api -c api --limits=memory=1Gi",
-    "kubectl scale deploy api --replicas=3",
+    "kubectl scale deploy api -n shop --replicas=3",
 ])
 def test_command_string_is_accepted(cmd):
     assert actions.safe_kubectl_argv(cmd)[0] == "kubectl"
@@ -92,6 +97,9 @@ def _patch(container=None, **pod):
     _patch({"securityContext": {"privileged": 0}}),
     _patch({"securityContext": {"runAsUser": 0}}),
     _patch({"securityContext": {"capabilities": {"add": ["SYS_ADMIN"]}}}),
+    _patch({"securityContext": {"capabilities": {"drop": ["NET_RAW"]}}}),  # replaces a longer list
+    _patch({"livenessProbe": {"successThreshold": 2}}),
+    _patch({"readinessProbe": {"periodSeconds": 0}}),
     _patch({"readinessProbe": {"exec": {"command": ["sh"]}}}),
     _patch({"resources": {"limits": {"memory": "512m"}}}),
     _patch({"resources": {"limits": None}}),
@@ -119,7 +127,9 @@ def test_hardening_patch_compiles():
 
 @pytest.mark.parametrize("kw", [{"workload": "api\n"}, {"namespace": "shop\n"},
                                 {"params": {"limits": ["memory=1Gi"]}},
-                                {"params": {"container": "a b", "limits": ["memory=1Gi"]}}])
+                                {"params": {"container": "a b", "limits": ["memory=1Gi"]}},
+                                {"params": {"container": 123, "limits": ["memory=1Gi"]}},
+                                {"params": {"container": "a", "limits": ["memory=" + "9" * 400]}}])
 def test_names_are_matched_whole_and_the_container_is_required(kw):
     base = {"verb": "set_resources", "target": "Deployment", "workload": "api",
             "namespace": "shop", "params": {"container": "api", "limits": ["memory=1Gi"]}}
@@ -225,7 +235,7 @@ def test_missing_limits_is_sized_from_usage_or_waits(monkeypatch):
     _fake_cluster(monkeypatch, pods=pods)
     [inc], _ = cluster.scan(False)
     verdict, why = policy.evaluate(rca.diagnose(inc, registry))
-    assert verdict == APPROVE and "no usage data" in why
+    assert verdict == APPROVE and "no memory usage data" in why
 
     metrics = [{"metadata": {"name": n, "namespace": "shop"},
                 "containers": [{"name": "app", "usage": {"cpu": cpu, "memory": mem}}]}
@@ -487,14 +497,20 @@ def test_probe_failure_and_node_pressure():
     assert found["reason"] == "NodePressure" and found["message"] == "DiskPressure: full"
 
 
+SHORT_RUN = {"reason": "Error", "exitCode": 1, "startedAt": "2026-01-01T00:00:27Z",
+             "finishedAt": "2026-01-01T00:00:28Z"}
+
+
 @pytest.mark.parametrize("state,restarts,found", [
-    ({"terminated": {"reason": "Error", "exitCode": 1}}, 3, ["CrashLoopBackOff"]),
+    ({"terminated": SHORT_RUN}, 3, ["CrashLoopBackOff"]),
+    # Two restarts long ago and one failure after a month of work is not a loop.
+    ({"terminated": {**SHORT_RUN, "startedAt": "2025-12-01T00:00:00Z"}}, 3, []),
     ({"running": {"startedAt": "2026-01-01T00:00:29Z"}}, 3, ["CrashLoopBackOff"]),
-    ({"terminated": {"reason": "Error", "exitCode": 1}}, 1, []),  # one crash is not a loop
+    ({"terminated": SHORT_RUN}, 1, []),  # one crash is not a loop
 ])
 def test_crash_loop_is_seen_between_back_offs(state, restarts, found):
     status = {"name": "app", "ready": False, "restartCount": restarts, "state": state,
-              "lastState": {"terminated": {"finishedAt": "2026-01-01T00:00:28Z", "exitCode": 1}}}
+              "lastState": {"terminated": SHORT_RUN}}
     pod = _pod("api", containers=[_limits("app", "1Gi")], statuses=[status])
     now = datetime(2026, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
     assert [i["reason"] for i in detectors.scan_pod(pod, now)] == found

@@ -48,7 +48,7 @@ action compiler can emit:
 - `pods`, `pods/log`, `events` — get/list/watch (detection + log RCA)
 - `nodes` and `pods.metrics.k8s.io`: read (node pressure, sizing limits from usage)
 - `deployments` / `statefulsets` / `daemonsets` — get/list/watch/**patch**
-- `*/scale` — get/**patch** (the `scale` verb)
+- `deployments/scale` / `statefulsets/scale` — get/**patch** (the `scale` verb)
 - `replicasets` / `controllerrevisions` — get/list/watch (`rollout undo` history)
 - `horizontalpodautoscalers` — get/list/watch/**patch**
 
@@ -78,8 +78,10 @@ cluster. KubePilot does not self-merge; a human reviews and merges, and Argo/Flu
 - **Policy**: edit `policy.toml` in the ConfigMap (`auto_max_risk`, `require_approval_all`)
   and apply it. The loop re-reads the policy on every pass, so the kill-switch
   `require_approval_all = true` works without a restart (the kubelet takes up to a minute to
-  refresh the mounted file).
-- **Opt a workload out**: `kubectl annotate deploy/NAME kubepilot.dev/auto=false`.
+  refresh the mounted file). `kubepilot policy set` does not work inside the pod: the file is
+  mounted read-only, so that the ConfigMap stays the one place where the policy is decided.
+- **Opt a workload out**: `kubectl -n NAMESPACE annotate deployment/NAME kubepilot.dev/auto=false`
+  (or `statefulset/NAME`, `daemonset/NAME`).
 - **Ephemeral / air-gapped**: swap the PVC for an `emptyDir` in `deployment.yaml` (audit
   still streams to stdout); leave `git_repo` unset to run fully offline.
 - **Interval**: the `--interval` arg controls seconds between passes (default 30).
