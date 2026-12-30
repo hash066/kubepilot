@@ -80,7 +80,7 @@ cluster. KubePilot does not self-merge; a human reviews and merges, and Argo/Flu
   `require_approval_all = true` works without a restart (the kubelet takes up to a minute to
   refresh the mounted file). `kubepilot policy set` does not work inside the pod: the file is
   mounted read-only, so that the ConfigMap stays the one place where the policy is decided.
-- **Opt a workload out**: `kubectl -n NAMESPACE annotate deployment/NAME kubepilot.dev/auto=false`
+- **Opt a workload out**: `kubectl -n NAMESPACE annotate --overwrite deployment/NAME kubepilot.dev/auto=false`
   (or `statefulset/NAME`, `daemonset/NAME`).
 - **Ephemeral / air-gapped**: swap the PVC for an `emptyDir` in `deployment.yaml` (audit
   still streams to stdout); leave `git_repo` unset to run fully offline.

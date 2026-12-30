@@ -107,7 +107,9 @@ def sync(incidents: list[Incident], *, namespace: str | None, live: bool,
                 in_scope = not namespace or rec.get("namespace") == namespace
                 if iid in current and rec.get("status") == "resolved":
                     rec["status"] = "open"
-                    rec.pop("plan", None)  # it came back: the old explanation may not apply
+                    # It came back: the old explanation, and the old way back, may not apply.
+                    rec.pop("plan", None)
+                    rec.pop("undo", None)
                 elif iid not in current and in_scope \
                         and _SOURCES.get(rec.get("kind", "")) not in unread:
                     rec["status"] = "resolved"
@@ -134,24 +136,28 @@ def recent_attempts(key: str, hours: int = 24) -> int:
     return sum(1 for ts in _load_attempts().get(key, []) if ts > cutoff)
 
 
-def reserve_attempt(key: str, limit: int) -> bool:
+def reserve_attempt(key: str, limit: int) -> str | None:
     """Count an automatic attempt *before* it runs, or refuse it at ``limit``.
 
-    Checked and recorded under one lock, so two processes cannot both take the last one."""
+    Returns the reservation, for :func:`release_attempt`, or ``None``. Checked and recorded under one lock, so two processes cannot both take the last one."""
     with config.locked(_path()):
         if recent_attempts(key) >= limit:
-            return False
+            return None
         data = _load_attempts()
-        data[key] = [*data.get(key, []), datetime.now(timezone.utc).isoformat()][-50:]
+        attempt = datetime.now(timezone.utc).isoformat()
+        data[key] = [*data.get(key, []), attempt][-50:]
         _replace(_attempts_path(), data)
-        return True
+        return attempt
 
 
-def release_attempt(key: str) -> None:
-    """Give back a reserved attempt that changed nothing."""
+def release_attempt(key: str, attempt: str) -> None:
+    """Give back a reserved attempt that changed nothing: that one, not another run's."""
     with config.locked(_path()):
         data = _load_attempts()
-        data[key] = data.get(key, [])[:-1]
+        kept = data.get(key, [])
+        if attempt in kept:
+            kept.remove(attempt)
+        data[key] = kept
         _replace(_attempts_path(), data)
 
 

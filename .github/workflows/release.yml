@@ -67,5 +67,6 @@ jobs:
       - name: Publish
         run: |
           echo "uv==0.14.0 --hash=sha256:db600d1278ae358b79cad74f956e1e147a9d234303dbf67c2749bb9f0446bb66" > uv.txt
-          pip install --no-deps --only-binary :all: --require-hashes -r uv.txt
-          uv publish --trusted-publishing always dist/*
+          python3 -m venv /tmp/uv   # the runner's own Python refuses a plain pip install
+          /tmp/uv/bin/pip install --no-deps --only-binary :all: --require-hashes -r uv.txt
+          /tmp/uv/bin/uv publish --trusted-publishing always dist/*

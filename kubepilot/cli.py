@@ -315,12 +315,14 @@ def _evaluate(ctx: Ctx, inc: Incident, plan: Plan) -> tuple[str, str]:
 def _remediate(ctx: Ctx, inc: Incident, plan: Plan, *, approved_by: str,
                dry_run: bool) -> Result:
     automatic = approved_by == "policy:auto" and not dry_run
-    if automatic and not state.reserve_attempt(_attempt_key(inc), ctx.policy.auto_max_attempts):
+    attempt = (state.reserve_attempt(_attempt_key(inc), ctx.policy.auto_max_attempts)
+               if automatic else None)
+    if automatic and not attempt:
         result = Result(DEFERRED, ["another run just used the last automatic attempt"])
     else:
         result = apply_plan(plan, sim=ctx.sim, dry_run=dry_run, context=ctx.context)
-        if automatic and result.outcome in (DEFERRED, SATISFIED):
-            state.release_attempt(_attempt_key(inc))
+        if attempt and result.outcome in (DEFERRED, SATISFIED):
+            state.release_attempt(_attempt_key(inc), attempt)
     for line in result.log:
         for row in line.splitlines():
             print(f"      {row}")
@@ -804,7 +806,7 @@ def cmd_rollback(ctx: Ctx, args: argparse.Namespace) -> int:
     ok = result.ok
     for line in result.log:
         print(f"      {line}")
-    changed = ok or bool(result.undo)
+    changed = ok or result.changed
     if changed:  # one change, one rollback: a second one would undo something else
         state.set_status(rec["id"], "open", undo=[])
     audit.record("rollback", incident=rec["id"], reason=rec.get("reason"), skill=plan.skill,

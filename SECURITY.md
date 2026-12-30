@@ -48,7 +48,7 @@ The [policy gate](kubepilot/policy.py) enforces one cardinal rule:
 Command strings, manual runbooks and model-authored fixes always route to a human, whatever
 `auto` or `risk` they claim. On top of that, an automatic fix needs all of: `auto: true`, risk at
 or below `auto_max_risk` (default `low`), a namespace that is not protected, a memory limit under
-`auto_max_memory`, fewer than `auto_max_attempts` automatic changes to that workload in 24 hours, no
+`auto_max_memory`, fewer than `auto_max_attempts` automatic attempts on that workload in 24 hours, no
 opt-out annotation, and no Argo CD or Flux ownership. If the workload cannot be read to check the
 last two, the fix waits. The system namespaces and `kubepilot-system` are always protected. `require_approval_all` overrides everything, and the
 loop re-reads it on every pass. A policy file that cannot be parsed counts as

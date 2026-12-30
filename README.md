@@ -101,7 +101,7 @@ rollback:
 | `imagepullbackoff` | Image cannot be pulled | medium | no, proposes a rollback |
 | `stuck-rollout` | Rollout past its deadline | medium | no, proposes a rollback |
 | `hpa-misconfiguration` | Autoscaler cannot act | medium | no, adds a missing CPU request |
-| `privileged-pod` | Privileged or root container, or host mount | high | no, proposes a patch to turn off privileged mode |
+| `privileged-pod` | Privileged or root container, or host mount | high | no, proposes a patch for `privileged: true`, the rest is reported only |
 | `config-error` | Missing ConfigMap or Secret | medium | no, inspection only |
 | `probe-failure` | Readiness probe never passes | medium | no, inspection only |
 | `unschedulable-pod` | No node fits | high | no, inspection only |

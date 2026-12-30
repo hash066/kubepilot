@@ -31,7 +31,7 @@ Then **one** remediation surface — prefer the structured form:
 | Key | Form | Meaning |
 | --- | --- | --- |
 | `verb` | scalar | One of `set_resources`, `rollout_restart`, `rollout_undo`, `scale`, `patch`. |
-| `target` | scalar | `Deployment` means "the workload that owns the pod", whichever of the three kinds it is. `StatefulSet`, `DaemonSet` and `HorizontalPodAutoscaler` name that kind explicitly and act on the object the finding is about. |
+| `target` | scalar | `Deployment` means "the workload that owns the pod", whichever of the three kinds it is. `StatefulSet`, `DaemonSet` and `HorizontalPodAutoscaler` name that kind explicitly: the first two only apply to a pod that such a workload owns, the last to a finding about an autoscaler. |
 | `requests` / `limits` | inline list | For `set_resources`: `[cpu=100m, memory=128Mi]` (templated). |
 | `replicas` | scalar | For `scale`. |
 | `to_revision` | scalar | Optional, for `rollout_undo`. |

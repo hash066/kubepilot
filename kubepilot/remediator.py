@@ -39,6 +39,7 @@ class Result:
     log: list[str]
     # Commands that reverse the change, fixed at the moment it was made. Empty if none was made.
     undo: list[str] = field(default_factory=list)
+    changed: bool = False  # something was changed, also when `undo` could not be worked out
 
     @property
     def ok(self) -> bool:
@@ -86,11 +87,18 @@ def _checks(plan: Plan, acts: list[actions.Action], log: list[str]) -> list[list
     return checks
 
 
-def _undo_commands(plan: Plan, acts: list[actions.Action], context: str | None) -> list[str]:
-    """The playbook's rollback, pinned to the revision that is live right now.
+def _object(act: actions.Action) -> tuple[str, str, str]:
+    return act.target, act.namespace, act.workload
+
+
+def _undo_commands(plan: Plan, acts: list[actions.Action],
+                   context: str | None) -> list[tuple[str, tuple[str, str, str] | None]]:
+    """The playbook's rollback, pinned to the revision that is live right now, each command
+    with the object it changes.
 
     A bare `rollout undo` means "the one before", so running it twice, or after somebody
-    else's deploy, restores the wrong thing."""
+    else's deploy, restores the wrong thing. If the live revision is unknown, there is no
+    rollback to offer."""
     revisions: dict[str, str] = {}
     undo = list(plan.rollback)
     for act in acts:
@@ -103,7 +111,7 @@ def _undo_commands(plan: Plan, acts: list[actions.Action], context: str | None) 
             revisions[f"{act.namespace}/{act.workload}"] = str(notes.get(cluster.REVISION, ""))
         if not plan.rollback:
             undo.append(f"kubectl -n {act.namespace} rollout undo {ref}")
-    pinned = []
+    pinned: list[tuple[str, tuple[str, str, str] | None]] = []
     for command in undo:
         try:
             back = actions.mutation(command)
@@ -112,8 +120,10 @@ def _undo_commands(plan: Plan, acts: list[actions.Action], context: str | None) 
         if back and back.verb == "rollout_undo" and back.target == "Deployment" \
                 and not back.params.get("to_revision"):
             revision = revisions.get(f"{back.namespace}/{back.workload}", "")
-            command += f" --to-revision={revision}" if revision.isdigit() else ""
-        pinned.append(command)
+            if not revision.isdigit():
+                continue
+            command += f" --to-revision={revision}"
+        pinned.append((command, _object(back) if back else None))
     return pinned
 
 
@@ -141,7 +151,7 @@ def apply(
         log.append("[sim] accepted by the API server (simulated).")
         if plan.verify and acts:
             log.append(f"[sim] verified: {plan.verify[0]}")
-        return Result(done, log, undo=list(plan.rollback) if acts else [])
+        return Result(done, log, undo=list(plan.rollback) if acts else [], changed=bool(acts))
 
     # ── live execution ───────────────────────────────────────────────────────
     log = []
@@ -157,7 +167,13 @@ def apply(
         return Result(SATISFIED, log)
     undo = _undo_commands(plan, acts, context)
 
-    changed = False
+    touched: set[tuple[str, str, str]] = set()
+
+    def result(outcome: str) -> Result:
+        """Only what really ran can be undone: a later step may never have been reached."""
+        back = [c for c, obj in undo if touched and (obj is None or obj in touched)]
+        return Result(outcome, log, undo=back, changed=bool(touched))
+
     for argv, act in steps:
         log.append(f"$ {shlex.join(argv)}")
         success, out = cluster.run_kubectl(argv, context=context)
@@ -165,8 +181,9 @@ def apply(
             log.append(out)
         if not success:
             log.append("command failed — aborting remaining steps")
-            return Result(FAILED, log, undo=undo if changed else [])
-        changed = changed or act is not None
+            return result(FAILED)
+        if act:
+            touched.add(_object(act))
     if not acts:
         return Result(done, log)
 
@@ -181,8 +198,8 @@ def apply(
         healthy = healthy and success
     if not healthy:
         log.append("the change was accepted, but the workload is not healthy yet")
-        return Result(FAILED, log, undo=undo)
-    return Result(done, log, undo=undo)
+        return result(FAILED)
+    return result(done)
 
 
 # ── reconcile guard ───────────────────────────────────────────────────────────

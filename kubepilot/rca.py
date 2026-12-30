@@ -120,6 +120,8 @@ def _not_applicable(inc: Incident, skill: Skill) -> str:
     if skill.target == "Deployment" and inc.owner_kind not in actions.TARGET_KINDS:
         owner = f"a {inc.owner_kind}" if inc.owner_kind else "an unknown controller"
         return f"{inc.target} is run by {owner}, which KubePilot does not change"
+    if skill.target in ("StatefulSet", "DaemonSet") and inc.owner_kind != skill.target:
+        return f"the skill changes a {skill.target}, and {inc.target} does not belong to one"
     if skill.verb == "set_resources" and not inc.container:
         return "the finding does not name a single container to change"
     if skill.verb == "rollout_undo" and not inc.previous_revision:
@@ -167,7 +169,7 @@ def plan_from_skill(inc: Incident, skill: Skill) -> Plan:
             # `target: Deployment` in a skill means "the workload that owns the pod". If that
             # is a StatefulSet or DaemonSet, act on that object, never on a namesake.
             target = inc.owner_kind if skill.target == "Deployment" else skill.target
-            workload = inc.workload if skill.target == "Deployment" else inc.name
+            workload = inc.name if target == "HorizontalPodAutoscaler" else inc.workload
             try:
                 act = actions.Action(verb=skill.verb, target=target, workload=workload,
                                      namespace=inc.namespace, params=params)

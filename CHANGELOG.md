@@ -12,7 +12,7 @@ First release. Changes since the early previews on `master`:
 - "Healed" requires a completed rollout. Deferred and inspection-only runs are reported as such.
 - Rolling back a Deployment names a revision, so approving it twice cannot bring the broken version back.
 - A scan that could not read a resource no longer marks its incidents as resolved.
-- `run --dry-run` stores nothing, reports nothing and never opens a pull request.
+- `run --dry-run` stores nothing, notifies nobody and never opens a pull request.
 - Editing the policy ConfigMap takes effect; the first copy used to win forever.
 - `kubepilot demo` no longer erases the real incident history and audit trail.
 

@@ -16,7 +16,7 @@ from kubepilot import (
 from kubepilot.loganalysis import scrub
 from kubepilot.models import Incident, Plan
 from kubepilot.policy import APPROVE, AUTO, RemediationPolicy
-from kubepilot.skills import SkillRegistry
+from kubepilot.skills import Skill, SkillRegistry
 from test_safety import OOM, STABLE, _fake_cluster, _limits, _live, _pod
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,6 +125,43 @@ def test_undo_names_the_revision_that_was_live(monkeypatch):
     assert actions.safe_kubectl_argv(result.undo[0])
 
 
+def test_without_a_known_revision_there_is_no_blind_undo(monkeypatch):
+    _live(monkeypatch)
+    result = remediator.apply(_plan(commands=[RESTART]), sim=False, dry_run=False)
+    assert result.outcome == remediator.APPLIED and result.changed and result.undo == []
+
+
+def test_only_steps_that_ran_can_be_undone(monkeypatch):
+    live = {**STABLE, "metadata": {"generation": 1, "annotations": {cluster.REVISION: "4"}}}
+    _live(monkeypatch, live=live)
+    monkeypatch.setattr(cluster, "run_kubectl",
+                        lambda argv, **kw: ("deployment/web" not in argv, ""))
+    plan = _plan(commands=[RESTART, RESTART.replace("api", "web")])
+    result = remediator.apply(plan, sim=False, dry_run=False)
+    assert result.outcome == remediator.FAILED
+    assert result.undo == ["kubectl -n shop rollout undo deployment/api --to-revision=4"]
+
+
+def test_a_fault_that_comes_back_forgets_the_old_undo():
+    inc = Incident(namespace="shop", name="api-1", reason="OOMKilled", kind="Pod",
+                   workload="api", severity="high")
+    state.sync([inc], namespace=None, live=True)
+    state.set_status(inc.id, "resolved", undo=["kubectl -n shop rollout undo deployment/api"])
+    state.sync([inc], namespace=None, live=True)
+    assert state.get(inc.id)["status"] == "open" and "undo" not in state.get(inc.id)
+
+
+@pytest.mark.parametrize("owner,planned", [("StatefulSet", "db"), ("Deployment", None)])
+def test_an_explicit_kind_means_the_owner_not_the_pod(owner, planned):
+    skill = Skill(name="s", title="s", reasons=["HighRestarts"], verb="rollout_restart",
+                  target="StatefulSet", severity="low", risk="low", auto=True, summary="s",
+                  action="restart")
+    inc = Incident(namespace="shop", name="db-0", reason="HighRestarts", kind="Pod",
+                   severity="low", owner_kind=owner, workload="db")
+    spec = rca.plan_from_skill(inc, skill).action_spec
+    assert (spec and spec["workload"]) == planned
+
+
 def test_rolling_back_to_a_broken_state_counts_once(monkeypatch, capsys):
     monkeypatch.setattr(cluster, "current_context", lambda: "test")
     _fake_cluster(monkeypatch, pods=[_oom_pod()])
@@ -158,9 +195,10 @@ def test_an_attempt_is_reserved_atomically():
         t.start()
     for t in threads:
         t.join()
-    assert sum(got) == 3
-    state.release_attempt("k")
-    assert state.recent_attempts("k") == 2
+    mine = [a for a in got if a]
+    assert len(mine) == 3
+    state.release_attempt("k", mine[0])
+    assert state.recent_attempts("k") == 2 and mine[0] not in state._load_attempts()["k"]
 
 
 def test_dry_run_leaves_no_trace(monkeypatch, capsys):
